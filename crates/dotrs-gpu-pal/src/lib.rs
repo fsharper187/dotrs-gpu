@@ -5,6 +5,7 @@ extern crate alloc;
 #[cfg(any(target_os = "windows", target_os = "linux"))]
 mod dynlib;
 mod session_gfx;
+mod session_wsi;
 #[cfg(any(target_os = "windows", target_os = "linux"))]
 mod vk_cmd;
 #[cfg(any(target_os = "windows", target_os = "linux"))]
@@ -29,6 +30,12 @@ mod vk_resources;
 mod vk_session;
 #[cfg(any(target_os = "windows", target_os = "linux"))]
 mod vk_types_graphics;
+#[cfg(any(target_os = "windows", target_os = "linux"))]
+mod vk_types_wsi;
+#[cfg(any(target_os = "windows", target_os = "linux"))]
+mod vk_wsi;
+#[cfg(any(target_os = "windows", target_os = "linux"))]
+mod vk_wsi_swapchain;
 
 pub use baremetal::{BareMetalGpuDriver, registered_gpu_driver, try_register_gpu_driver};
 pub use error::{PalError, PalErrorKind, PalResult};
@@ -53,11 +60,19 @@ pub use types_gfx::{
     PalVertexStepMode, PalViewport,
 };
 
+pub use types_wsi::{
+    PalAcquireStatus, PalCompositeAlphaFlags, PalPresentMode, PalPresentStatus,
+    PalSurfaceCapabilities, PalSurfaceFormat, PalSurfaceHandle, PalSwapchainDesc,
+};
+pub use win32_probe::PalHiddenTestWindow;
+
 pub mod baremetal;
 pub mod error;
 pub mod session;
 pub mod types;
 pub mod types_gfx;
+pub mod types_wsi;
+pub mod win32_probe;
 
 /// リンク監査用 cdylib プローブが `alloc` と PAL の参照グラフを保持するためのアンカー関数です。
 #[cfg(feature = "cdylib-probe")]

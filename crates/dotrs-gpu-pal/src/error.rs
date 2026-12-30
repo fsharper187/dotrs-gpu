@@ -13,6 +13,8 @@ pub enum PalErrorKind {
     OutOfBounds,
     InvalidInput,
     FeatureNotSupported,
+    SurfaceNotSupported,
+    SurfaceLost,
     BackendFailure,
     UnsupportedPlatform,
 }

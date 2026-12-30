@@ -101,6 +101,7 @@ pub struct DeviceCapabilities {
     pub max_image_dimension_2d: u32,
     pub max_image_dimension_3d: u32,
     pub max_image_array_layers: u32,
+    pub swapchain_supported: bool,
 }
 
 impl From<PalCapabilities> for DeviceCapabilities {
@@ -140,6 +141,7 @@ impl From<PalCapabilities> for DeviceCapabilities {
             max_image_dimension_2d: c.max_image_dimension_2d,
             max_image_dimension_3d: c.max_image_dimension_3d,
             max_image_array_layers: c.max_image_array_layers,
+            swapchain_supported: c.swapchain_supported,
         }
     }
 }

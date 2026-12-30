@@ -50,6 +50,12 @@ impl DeviceCore13Fns {
                 b"vkDeviceWaitIdle\0",
                 unsafe extern "system" fn(VkDevice) -> VkResult
             ),
+            get_device_queue: load_dev_fn!(
+                gdpa,
+                dev,
+                b"vkGetDeviceQueue\0",
+                unsafe extern "system" fn(VkDevice, u32, u32, *mut VkQueue)
+            ),
             get_device_queue2: load_dev_fn!(
                 gdpa,
                 dev,

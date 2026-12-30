@@ -11,6 +11,13 @@ pub enum GpuErrorKind {
     NoSuitableAdapter,
     UnsupportedPlatform,
     FeatureNotSupported,
+    SurfaceNotSupported,
+    SurfaceLost,
+    InvalidSurfaceHandle,
+    SwapchainOwnedResource,
+    SwapchainFrameAlreadyAcquired,
+    InvalidSwapchainFrame,
+    InvalidTextureLayout,
     InvalidHandle,
     StaleHandle,
     OutOfBounds,
@@ -71,9 +78,11 @@ impl From<PalError> for GpuError {
             PalErrorKind::OutOfBounds => GpuErrorKind::OutOfBounds,
             PalErrorKind::InvalidInput => GpuErrorKind::InvalidDescriptor,
             PalErrorKind::FeatureNotSupported => GpuErrorKind::FeatureNotSupported,
+            PalErrorKind::SurfaceNotSupported => GpuErrorKind::SurfaceNotSupported,
+            PalErrorKind::SurfaceLost => GpuErrorKind::SurfaceLost,
             PalErrorKind::UnsupportedPlatform => GpuErrorKind::UnsupportedPlatform,
             PalErrorKind::BackendFailure => GpuErrorKind::BackendError,
         };
-        Self::new(kind, err.message())
+        Self::new(kind, alloc::format!("{err}"))
     }
 }

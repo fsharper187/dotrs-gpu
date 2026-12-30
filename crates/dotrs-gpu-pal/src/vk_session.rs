@@ -15,6 +15,9 @@ use crate::types::{
 use crate::vk_defs::*;
 use crate::vk_device::VkDeviceHandle;
 use crate::vk_fns::{DeviceCore13Fns, DeviceExtFns, EntryFns, InstanceFns};
+use crate::vk_wsi::{
+    DeviceSwapchainFns, InstanceWsiFns, device_supports_swapchain, query_enabled_wsi_extensions,
+};
 
 pub fn vk_check(rc: VkResult, msg: &str) -> PalResult<()> {
     if rc == VK_SUCCESS {
@@ -46,10 +49,11 @@ fn device_type_to_kind(dt: i32) -> PalAdapterKind {
 
 pub(crate) struct VkInstanceInner {
     _lib: DynamicLibrary,
-    instance: VkInstance,
+    pub(crate) instance: VkInstance,
     pub(crate) fns: InstanceFns,
-    physical_devices: Vec<VkPhysicalDevice>,
-    adapters: Vec<PalAdapterInfo>,
+    pub(crate) wsi_fns: InstanceWsiFns,
+    pub(crate) physical_devices: Vec<VkPhysicalDevice>,
+    pub(crate) adapters: Vec<PalAdapterInfo>,
 }
 
 // Vulkan インスタンスは不変情報と同期済み関数ポインタを保持する。
@@ -69,7 +73,7 @@ impl Drop for VkInstanceInner {
 
 #[derive(Clone)]
 pub struct VkInstanceHandle {
-    inner: Arc<VkInstanceInner>,
+    pub(crate) inner: Arc<VkInstanceInner>,
 }
 
 impl VkInstanceHandle {
@@ -111,6 +115,10 @@ impl VkInstanceHandle {
             engineVersion: 1,
             apiVersion: VK_API_VERSION_1_3,
         };
+        let enabled_wsi = query_enabled_wsi_extensions(&entry);
+        let mut ext_names: Vec<*const u8> = Vec::new();
+        enabled_wsi.push_c_names(&mut ext_names);
+
         let create_info = VkInstanceCreateInfo {
             sType: VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO,
             pNext: core::ptr::null(),
@@ -118,8 +126,12 @@ impl VkInstanceHandle {
             pApplicationInfo: &app_info,
             enabledLayerCount: 0,
             ppEnabledLayerNames: core::ptr::null(),
-            enabledExtensionCount: 0,
-            ppEnabledExtensionNames: core::ptr::null(),
+            enabledExtensionCount: ext_names.len() as u32,
+            ppEnabledExtensionNames: if ext_names.is_empty() {
+                core::ptr::null()
+            } else {
+                ext_names.as_ptr()
+            },
         };
         let mut instance: VkInstance = core::ptr::null_mut();
         let rc = unsafe { (entry.create_instance)(&create_info, core::ptr::null(), &mut instance) };
@@ -138,6 +150,8 @@ impl VkInstanceHandle {
                 return Err(e);
             }
         };
+
+        let wsi_fns = InstanceWsiFns::load(entry.get_instance_proc_addr, instance, &enabled_wsi);
 
         let mut count: u32 = 0;
         let rc = unsafe {
@@ -174,6 +188,7 @@ impl VkInstanceHandle {
                 _lib: lib,
                 instance,
                 fns,
+                wsi_fns,
                 physical_devices: pdevs,
                 adapters,
             }),
@@ -185,6 +200,14 @@ impl VkInstanceHandle {
     }
 
     pub fn create_device(&self, adapter_index: usize) -> PalResult<VkDeviceHandle> {
+        self.create_device_for_surface(adapter_index, None)
+    }
+
+    pub fn create_device_for_surface(
+        &self,
+        adapter_index: usize,
+        compatible_surface: Option<u64>,
+    ) -> PalResult<VkDeviceHandle> {
         let &pd = self
             .inner
             .physical_devices
@@ -212,7 +235,14 @@ impl VkInstanceHandle {
         }
 
         let (unified_fam, compute_fam, transfer_fam) =
-            pick_queue_families(&adapter.queue_families)?;
+            pick_queue_families(self, pd, &adapter.queue_families, compatible_surface)?;
+        let enable_swapchain = adapter.capabilities.swapchain_supported;
+        if compatible_surface.is_some() && !enable_swapchain {
+            return Err(PalError::new(
+                PalErrorKind::NoSuitableAdapter,
+                "指定アダプタは VK_KHR_swapchain 非対応です",
+            ));
+        }
         let mut unique_fams: Vec<u32> = Vec::new();
         for fam in [unified_fam, compute_fam, transfer_fam] {
             if !unique_fams.contains(&fam) {
@@ -323,6 +353,11 @@ impl VkInstanceHandle {
         req_f2.features.shaderInt64 = sup_f2.features.shaderInt64;
         req_f2.features.shaderInt16 = sup_f2.features.shaderInt16;
 
+        let dev_exts: Vec<*const u8> = if enable_swapchain {
+            vec![b"VK_KHR_swapchain\0".as_ptr()]
+        } else {
+            Vec::new()
+        };
         let dev_info = VkDeviceCreateInfo {
             sType: VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO,
             pNext: (&req_f2 as *const VkPhysicalDeviceFeatures2).cast(),
@@ -331,8 +366,12 @@ impl VkInstanceHandle {
             pQueueCreateInfos: qinfos.as_ptr(),
             enabledLayerCount: 0,
             ppEnabledLayerNames: core::ptr::null(),
-            enabledExtensionCount: 0,
-            ppEnabledExtensionNames: core::ptr::null(),
+            enabledExtensionCount: dev_exts.len() as u32,
+            ppEnabledExtensionNames: if dev_exts.is_empty() {
+                core::ptr::null()
+            } else {
+                dev_exts.as_ptr()
+            },
             pEnabledFeatures: core::ptr::null(),
         };
         let mut dev: VkDevice = core::ptr::null_mut();
@@ -342,17 +381,18 @@ impl VkInstanceHandle {
 
         let fns = DeviceCore13Fns::load(self.inner.fns.get_device_proc_addr, dev)?;
         let ext_fns = DeviceExtFns::load_optional(self.inner.fns.get_device_proc_addr, dev);
+        let swapchain_fns = if enable_swapchain {
+            Some(DeviceSwapchainFns::load(
+                self.inner.fns.get_device_proc_addr,
+                dev,
+            )?)
+        } else {
+            None
+        };
 
         let get_queue = |fam: u32| -> VkQueue {
             let mut q: VkQueue = core::ptr::null_mut();
-            let qi = VkDeviceQueueInfo2 {
-                sType: VK_STRUCTURE_TYPE_DEVICE_QUEUE_INFO_2,
-                pNext: core::ptr::null(),
-                flags: 0,
-                queueFamilyIndex: fam,
-                queueIndex: 0,
-            };
-            unsafe { (fns.get_device_queue2)(dev, &qi, &mut q) };
+            unsafe { (fns.get_device_queue)(dev, fam, 0, &mut q) };
             q
         };
         let unified_q = get_queue(unified_fam);
@@ -429,6 +469,7 @@ impl VkInstanceHandle {
             device: dev,
             fns,
             _ext_fns: ext_fns,
+            swapchain_fns,
             capabilities: caps,
             memory_types: adapter.memory_types.clone(),
             unified_queue: unified_q,
@@ -439,11 +480,11 @@ impl VkInstanceHandle {
             transfer_family: transfer_fam,
             timeline,
             unified_cmd_pool,
-            unified_cmd_buf,
+            unified_cmd_bufs: Mutex::new(vec![(0, unified_cmd_buf)]),
             compute_cmd_pool,
-            compute_cmd_buf,
+            compute_cmd_bufs: Mutex::new(vec![(0, compute_cmd_buf)]),
             transfer_cmd_pool,
-            transfer_cmd_buf,
+            transfer_cmd_bufs: Mutex::new(vec![(0, transfer_cmd_buf)]),
             submit_lock: Mutex::new(()),
             next_ticket: Mutex::new(0),
             mapped_chunks: Mutex::new(Vec::new()),
@@ -629,6 +670,7 @@ fn query_adapter_info(fns: &InstanceFns, idx: usize, pd: VkPhysicalDevice) -> Pa
         min_uniform_buffer_offset_alignment: limits.minUniformBufferOffsetAlignment.max(1),
         non_coherent_atom_size: limits.nonCoherentAtomSize.max(1),
         timestamp_valid_bits: best_ts_bits,
+        swapchain_supported: device_supports_swapchain(fns, pd),
     };
 
     PalAdapterInfo {
@@ -647,25 +689,47 @@ fn query_adapter_info(fns: &InstanceFns, idx: usize, pd: VkPhysicalDevice) -> Pa
     }
 }
 
-fn pick_queue_families(families: &[PalQueueFamilyInfo]) -> PalResult<(u32, u32, u32)> {
-    let unified = families
-        .iter()
-        .find(|q| {
-            (q.queue_flags & PalQueueFamilyInfo::GRAPHICS) != 0
-                && (q.queue_flags & PalQueueFamilyInfo::COMPUTE) != 0
-        })
-        .or_else(|| {
-            families
-                .iter()
-                .find(|q| (q.queue_flags & PalQueueFamilyInfo::COMPUTE) != 0)
-        })
-        .ok_or_else(|| {
-            PalError::new(
-                PalErrorKind::NoSuitableAdapter,
-                "Compute 対応キューファミリが見つかりません",
-            )
-        })?
-        .index;
+fn pick_queue_families(
+    inst: &VkInstanceHandle,
+    pd: VkPhysicalDevice,
+    families: &[PalQueueFamilyInfo],
+    compatible_surface: Option<u64>,
+) -> PalResult<(u32, u32, u32)> {
+    let unified = if let Some(surf) = compatible_surface {
+        families
+            .iter()
+            .find(|q| {
+                (q.queue_flags & PalQueueFamilyInfo::GRAPHICS) != 0
+                    && (q.queue_flags & PalQueueFamilyInfo::COMPUTE) != 0
+                    && inst.queue_supports_surface(pd, q.index, surf)
+            })
+            .ok_or_else(|| {
+                PalError::new(
+                    PalErrorKind::NoSuitableAdapter,
+                    "指定サーフェスへ Present 可能な Unified キューファミリが見つかりません",
+                )
+            })?
+            .index
+    } else {
+        families
+            .iter()
+            .find(|q| {
+                (q.queue_flags & PalQueueFamilyInfo::GRAPHICS) != 0
+                    && (q.queue_flags & PalQueueFamilyInfo::COMPUTE) != 0
+            })
+            .or_else(|| {
+                families
+                    .iter()
+                    .find(|q| (q.queue_flags & PalQueueFamilyInfo::COMPUTE) != 0)
+            })
+            .ok_or_else(|| {
+                PalError::new(
+                    PalErrorKind::NoSuitableAdapter,
+                    "Compute 対応キューファミリが見つかりません",
+                )
+            })?
+            .index
+    };
     let async_compute = families
         .iter()
         .find(|q| {

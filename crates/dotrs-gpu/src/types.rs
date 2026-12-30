@@ -5,7 +5,9 @@ use dotrs_gpu_pal::{
     PalTimestampStage,
 };
 
-use crate::handle::{BindGroupLayoutId, BufferId, SamplerId, ShaderModuleId, TextureViewId};
+use crate::handle::{
+    BindGroupLayoutId, BufferId, SamplerId, ShaderModuleId, SurfaceId, TextureViewId,
+};
 use crate::texture::TextureLayout;
 
 /// 利用するバックエンド選択方針です。
@@ -52,6 +54,7 @@ impl InstanceDescriptor {
 #[derive(Clone, Copy, Debug, Default)]
 pub struct DeviceDescriptor {
     pub adapter_index: Option<usize>,
+    pub compatible_surface: Option<SurfaceId>,
 }
 
 impl DeviceDescriptor {
@@ -59,12 +62,19 @@ impl DeviceDescriptor {
     pub const fn new() -> Self {
         Self {
             adapter_index: None,
+            compatible_surface: None,
         }
     }
 
     /// 使用するアダプタ番号を明示指定します。
     pub const fn with_adapter_index(mut self, index: usize) -> Self {
         self.adapter_index = Some(index);
+        self
+    }
+
+    /// Present 互換性を要求するサーフェスを指定します。
+    pub const fn with_compatible_surface(mut self, surface: SurfaceId) -> Self {
+        self.compatible_surface = Some(surface);
         self
     }
 }

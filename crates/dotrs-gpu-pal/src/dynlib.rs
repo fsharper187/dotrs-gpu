@@ -58,6 +58,12 @@ impl DynamicLibrary {
         }
     }
 
+    /// Windows System32 から指定システム DLL を動的ロードします（明示テストプローブ等）。
+    #[cfg(target_os = "windows")]
+    pub fn load_system_win32(dll_name: &str) -> PalResult<Self> {
+        Self::load_windows(dll_name, LOAD_LIBRARY_SEARCH_SYSTEM32)
+    }
+
     #[cfg(target_os = "windows")]
     fn load_windows(path: &str, flags: u32) -> PalResult<Self> {
         if path.is_empty() || path.contains('\0') {

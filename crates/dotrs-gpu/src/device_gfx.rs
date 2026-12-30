@@ -147,11 +147,13 @@ impl Device {
             active_views: 0,
             texture_retired: false,
             last_ticket: SubmissionTicket(0),
+            swapchain_owned: false,
         });
         let (index, generation) = textures.insert(TextureRes {
             uid,
             desc: *desc,
             subresource_layouts: vec![TextureLayout::Undefined; sub_count],
+            swapchain_owned: false,
         })?;
         Ok(TextureId::from_parts(index, generation, self.device_id))
     }
@@ -174,10 +176,14 @@ impl Device {
     /// テクスチャを破棄要求します（即世代進行・全子 View と GPU 完了後に物理回収）。
     pub fn try_destroy_texture(&self, id: TextureId) -> GpuResult<()> {
         let mut state = self.state.lock();
-        let uid = state
-            .textures
-            .get(id.index, id.generation, id.device_id)?
-            .uid;
+        let tex = state.textures.get(id.index, id.generation, id.device_id)?;
+        if tex.swapchain_owned {
+            return Err(GpuError::new(
+                GpuErrorKind::SwapchainOwnedResource,
+                "Swapchain 所有の Texture は直接破棄できません",
+            ));
+        }
+        let uid = tex.uid;
         state
             .textures
             .retire(id.index, id.generation, id.device_id)?;
@@ -281,6 +287,7 @@ impl Device {
             base_layer: desc.base_array_layer,
             mip_width: mw,
             mip_height: mh,
+            swapchain_owned: false,
         })?;
         Ok(TextureViewId::from_parts(index, generation, self.device_id))
     }
@@ -288,6 +295,15 @@ impl Device {
     /// テクスチャビューを破棄要求します。
     pub fn try_destroy_texture_view(&self, id: TextureViewId) -> GpuResult<()> {
         let mut state = self.state.lock();
+        let view = state
+            .texture_views
+            .get(id.index, id.generation, id.device_id)?;
+        if view.swapchain_owned {
+            return Err(GpuError::new(
+                GpuErrorKind::SwapchainOwnedResource,
+                "Swapchain 所有の TextureView は直接破棄できません",
+            ));
+        }
         state
             .texture_views
             .retire(id.index, id.generation, id.device_id)

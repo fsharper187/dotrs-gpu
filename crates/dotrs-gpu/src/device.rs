@@ -1,3 +1,4 @@
+use alloc::sync::Arc;
 use alloc::vec::Vec;
 use dotrs::System::Threading::Mutex;
 use dotrs_gpu_pal::{BareMetalGpuDriver, PalDevice, PalMemoryType};
@@ -11,6 +12,7 @@ use crate::error::{GpuError, GpuErrorKind, GpuResult};
 use crate::handle::{HandlePool, SubmissionTicket, TextureId, TextureViewId};
 use crate::mock::MockState;
 use crate::render_types::TextureFormat;
+use crate::surface_registry::SurfaceRegistry;
 use crate::texture::{TextureDescriptor, TextureLayout};
 use crate::types::{BufferUsage, MemoryLocation};
 
@@ -55,12 +57,14 @@ pub(crate) struct ImageCore {
     pub(crate) active_views: u32,
     pub(crate) texture_retired: bool,
     pub(crate) last_ticket: SubmissionTicket,
+    pub(crate) swapchain_owned: bool,
 }
 
 pub(crate) struct TextureRes {
     pub(crate) uid: u64,
     pub(crate) desc: TextureDescriptor,
     pub(crate) subresource_layouts: Vec<TextureLayout>,
+    pub(crate) swapchain_owned: bool,
 }
 
 pub(crate) struct TextureViewRes {
@@ -72,6 +76,7 @@ pub(crate) struct TextureViewRes {
     pub(crate) base_layer: u32,
     pub(crate) mip_width: u32,
     pub(crate) mip_height: u32,
+    pub(crate) swapchain_owned: bool,
 }
 
 pub(crate) struct SamplerRes {
@@ -104,6 +109,9 @@ pub(crate) struct DeviceState {
     pub(crate) image_cores: Vec<ImageCore>,
     pub(crate) next_image_uid: u64,
     pub(crate) queries: HandlePool<QueryPoolRes>,
+    pub(crate) swapchains: HandlePool<crate::device_swapchain::SwapchainRes>,
+    pub(crate) retired_swapchains: Vec<crate::device_swapchain::RetiredSwapchain>,
+    pub(crate) surfaces: Arc<Mutex<SurfaceRegistry>>,
     pub(crate) last_ticket: u64,
 }
 
@@ -127,6 +135,7 @@ impl Device {
         min_uniform_align: u64,
         timestamp_valid_bits: u32,
         backend: DeviceBackend,
+        surfaces: Arc<Mutex<SurfaceRegistry>>,
     ) -> Self {
         Self {
             device_id,
@@ -150,12 +159,20 @@ impl Device {
                 image_cores: Vec::new(),
                 next_image_uid: 1,
                 queries: HandlePool::new(device_id),
+                swapchains: HandlePool::new(device_id),
+                retired_swapchains: Vec::new(),
+                surfaces,
                 last_ticket: 0,
             }),
         }
     }
 
-    pub(crate) fn from_vulkan(device_id: u16, adapter_info: AdapterInfo, pal: PalDevice) -> Self {
+    pub(crate) fn from_vulkan(
+        device_id: u16,
+        adapter_info: AdapterInfo,
+        pal: PalDevice,
+        surfaces: Arc<Mutex<SurfaceRegistry>>,
+    ) -> Self {
         let pc = pal.capabilities();
         let caps = DeviceCapabilities::from(pc);
         Self::new_with_backend(
@@ -166,6 +183,7 @@ impl Device {
             pc.min_uniform_buffer_offset_alignment,
             pc.timestamp_valid_bits,
             DeviceBackend::Vulkan(pal),
+            surfaces,
         )
     }
 
@@ -173,6 +191,7 @@ impl Device {
         device_id: u16,
         adapter_info: AdapterInfo,
         driver: &'static dyn BareMetalGpuDriver,
+        surfaces: Arc<Mutex<SurfaceRegistry>>,
     ) -> Self {
         let caps = adapter_info.capabilities;
         Self::new_with_backend(
@@ -183,10 +202,15 @@ impl Device {
             256,
             64,
             DeviceBackend::BareMetal(driver),
+            surfaces,
         )
     }
 
-    pub(crate) fn from_mock(device_id: u16, adapter_info: AdapterInfo) -> Self {
+    pub(crate) fn from_mock(
+        device_id: u16,
+        adapter_info: AdapterInfo,
+        surfaces: Arc<Mutex<SurfaceRegistry>>,
+    ) -> Self {
         let caps = adapter_info.capabilities;
         Self::new_with_backend(
             device_id,
@@ -196,6 +220,7 @@ impl Device {
             256,
             64,
             DeviceBackend::Mock(MockState::new()),
+            surfaces,
         )
     }
 
@@ -329,6 +354,8 @@ impl Drop for Device {
         if let DeviceBackend::Vulkan(pal) = &state.backend {
             let _ = pal.wait_idle();
         }
+        let swapchains = state.swapchains.drain_all();
+        let mut retired_swapchains = core::mem::take(&mut state.retired_swapchains);
         let render_pipelines = state.render_pipelines.drain_all();
         let pipelines = state.pipelines.drain_all();
         let bind_groups = state.bind_groups.drain_all();
@@ -342,7 +369,22 @@ impl Drop for Device {
         let buffers = state.buffers.drain_all();
         let memories = state.allocator.drain_all_memories();
 
-        match &mut state.backend {
+        for sc in swapchains {
+            if let Some(ret) = sc.into_retired(SubmissionTicket(0)) {
+                retired_swapchains.push(ret);
+            }
+        }
+        let DeviceState {
+            backend, surfaces, ..
+        } = &mut *state;
+        // Swapchain 関連リソース（View -> Swapchain -> Semaphore -> Surface ref 解放）を厳格順で回収
+        crate::device_swapchain::destroy_retired_swapchains_raw(
+            backend,
+            surfaces,
+            retired_swapchains,
+        );
+
+        match backend {
             DeviceBackend::Vulkan(pal) => {
                 for rp in render_pipelines {
                     pal.destroy_graphics_pipeline(rp.layout_raw, rp.pipeline_raw);
@@ -363,10 +405,14 @@ impl Drop for Device {
                     pal.destroy_sampler(sp.raw);
                 }
                 for v in views {
-                    pal.destroy_image_view(v.raw_view);
+                    if !v.swapchain_owned {
+                        pal.destroy_image_view(v.raw_view);
+                    }
                 }
                 for ic in image_cores {
-                    pal.destroy_image(ic.raw_image);
+                    if !ic.swapchain_owned {
+                        pal.destroy_image(ic.raw_image);
+                    }
                 }
                 for q in queries {
                     pal.destroy_query_pool(q.raw);
@@ -389,10 +435,14 @@ impl Drop for Device {
                     let _ = drv.destroy_sampler(sp.raw);
                 }
                 for v in views {
-                    let _ = drv.destroy_image_view(v.raw_view);
+                    if !v.swapchain_owned {
+                        let _ = drv.destroy_image_view(v.raw_view);
+                    }
                 }
                 for ic in image_cores {
-                    let _ = drv.destroy_image(ic.raw_image);
+                    if !ic.swapchain_owned {
+                        let _ = drv.destroy_image(ic.raw_image);
+                    }
                 }
                 for b in buffers {
                     let _ = drv.destroy_buffer(b.raw);
@@ -403,10 +453,14 @@ impl Drop for Device {
                     mock.destroy_shader(s.raw);
                 }
                 for v in views {
-                    mock.destroy_image_view(v.raw_view);
+                    if !v.swapchain_owned {
+                        mock.destroy_image_view(v.raw_view);
+                    }
                 }
                 for ic in image_cores {
-                    mock.destroy_image(ic.raw_image);
+                    if !ic.swapchain_owned {
+                        mock.destroy_image(ic.raw_image);
+                    }
                 }
                 for q in queries {
                     mock.destroy_query_pool(q.raw);

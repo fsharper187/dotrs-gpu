@@ -9,7 +9,6 @@ use crate::command::RecordedCommand;
 use crate::device::DeviceState;
 use crate::error::{GpuError, GpuErrorKind, GpuResult};
 use crate::handle::TextureViewId;
-use crate::mock_gfx::MockRenderStats;
 use crate::render_types::{IndexFormat, TextureFormat};
 use crate::texture::{
     BufferTextureCopyRegion, TextureLayout, TextureUsage, layout_stage_access,
@@ -754,47 +753,4 @@ fn build_buf_img_regions(
         });
     }
     Ok(out)
-}
-
-pub(crate) fn mark_image_core_used(
-    state: &mut DeviceState,
-    tex_id: crate::handle::TextureId,
-    ticket: crate::handle::SubmissionTicket,
-) {
-    if let Ok(t) = state
-        .textures
-        .get(tex_id.index, tex_id.generation, tex_id.device_id)
-    {
-        let uid = t.uid;
-        if let Some(c) = state.image_cores.iter_mut().find(|c| c.uid == uid)
-            && ticket > c.last_ticket
-        {
-            c.last_ticket = ticket;
-        }
-    }
-}
-
-pub(crate) fn mark_view_parent_used(
-    state: &mut DeviceState,
-    view_id: TextureViewId,
-    ticket: crate::handle::SubmissionTicket,
-) {
-    if let Ok(v) = state
-        .texture_views
-        .get(view_id.index, view_id.generation, view_id.device_id)
-    {
-        let uid = v.parent_uid;
-        if let Some(c) = state.image_cores.iter_mut().find(|c| c.uid == uid)
-            && ticket > c.last_ticket
-        {
-            c.last_ticket = ticket;
-        }
-    }
-}
-
-pub(crate) fn mock_stats_of(state: &DeviceState) -> Option<MockRenderStats> {
-    match &state.backend {
-        crate::device::DeviceBackend::Mock(mock) => Some(mock.render_stats),
-        _ => None,
-    }
 }

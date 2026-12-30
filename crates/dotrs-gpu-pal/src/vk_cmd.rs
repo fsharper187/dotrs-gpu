@@ -16,13 +16,10 @@ fn timestamp_stage_to_vk(stage: PalTimestampStage) -> VkFlags64 {
     }
 }
 
-/// 抽象コマンド配列を Vulkan 1.3 コマンドバッファへ記録し提出します。
-pub fn record_and_submit(
+/// 抽象コマンド配列を Vulkan 1.3 コマンドバッファへ記録します（`vkBeginCommandBuffer` が個別リセット）。
+pub fn record_command_buffer(
     fns: &DeviceCore13Fns,
     cmd_buf: VkCommandBuffer,
-    queue: VkQueue,
-    timeline: VkSemaphore,
-    signal_value: u64,
     commands: &[PalCommand],
     multi_draw_indirect: bool,
 ) -> PalResult<()> {
@@ -42,7 +39,20 @@ pub fn record_and_submit(
     }
 
     let rc = unsafe { (fns.end_command_buffer)(cmd_buf) };
-    vk_check(rc, "vkEndCommandBuffer に失敗しました")?;
+    vk_check(rc, "vkEndCommandBuffer に失敗しました")
+}
+
+/// 抽象コマンド配列を Vulkan 1.3 コマンドバッファへ記録し提出します。
+pub fn record_and_submit(
+    fns: &DeviceCore13Fns,
+    cmd_buf: VkCommandBuffer,
+    queue: VkQueue,
+    timeline: VkSemaphore,
+    signal_value: u64,
+    commands: &[PalCommand],
+    multi_draw_indirect: bool,
+) -> PalResult<()> {
+    record_command_buffer(fns, cmd_buf, commands, multi_draw_indirect)?;
 
     let cmd_info = VkCommandBufferSubmitInfo {
         sType: VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO,

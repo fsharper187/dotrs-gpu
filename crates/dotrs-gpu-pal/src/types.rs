@@ -164,6 +164,7 @@ pub struct PalCapabilities {
     pub min_uniform_buffer_offset_alignment: u64,
     pub non_coherent_atom_size: u64,
     pub timestamp_valid_bits: u32,
+    pub swapchain_supported: bool,
 }
 
 impl Default for PalCapabilities {
@@ -208,6 +209,7 @@ impl Default for PalCapabilities {
             min_uniform_buffer_offset_alignment: 256,
             non_coherent_atom_size: 256,
             timestamp_valid_bits: 0,
+            swapchain_supported: false,
         }
     }
 }

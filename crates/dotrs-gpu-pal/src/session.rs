@@ -41,7 +41,7 @@ pub struct PalMappedMemory {
 #[derive(Clone)]
 pub struct PalInstance {
     #[cfg(any(target_os = "windows", target_os = "linux"))]
-    inner: VkInstanceHandle,
+    pub(crate) inner: VkInstanceHandle,
 }
 
 impl PalInstance {

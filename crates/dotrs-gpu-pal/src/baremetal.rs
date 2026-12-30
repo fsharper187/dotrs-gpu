@@ -2,6 +2,9 @@ use dotrs::System::Threading::Mutex;
 
 use crate::error::{PalError, PalErrorKind, PalResult};
 use crate::types_gfx::{PalGraphicsPipelineDesc, PalImageDesc, PalImageViewDesc, PalSamplerDesc};
+use crate::types_wsi::{
+    PalAcquireStatus, PalPresentStatus, PalSurfaceCapabilities, PalSwapchainDesc,
+};
 
 /// ベアメタル／UEFI 向けの独自 GPU ドライバ VTable です（オブジェクト安全・Rust ABI）。
 ///
@@ -106,6 +109,67 @@ pub trait BareMetalGpuDriver: Send + Sync {
         Err(PalError::new(
             PalErrorKind::UnsupportedPlatform,
             "この BareMetalGpuDriver は Graphics Pipeline 非対応です",
+        ))
+    }
+
+    /// Surface / Swapchain をサポートするかを返します（既定 `false`）。
+    fn supports_surface(&self) -> bool {
+        false
+    }
+
+    /// ベアメタル表示サーフェスを作成し不透明ハンドルを返します。
+    fn create_surface(&self, _display_id: u32, _framebuffer_token: u64) -> PalResult<u64> {
+        Err(PalError::new(
+            PalErrorKind::UnsupportedPlatform,
+            "この BareMetalGpuDriver は Surface 非対応です",
+        ))
+    }
+
+    /// ベアメタル表示サーフェスを破棄します。
+    fn destroy_surface(&self, _surface: u64) -> PalResult<()> {
+        Err(PalError::new(
+            PalErrorKind::UnsupportedPlatform,
+            "この BareMetalGpuDriver は Surface 非対応です",
+        ))
+    }
+
+    /// ベアメタル表示サーフェスの機能情報を返します。
+    fn surface_capabilities(&self, _surface: u64) -> PalResult<PalSurfaceCapabilities> {
+        Err(PalError::new(
+            PalErrorKind::UnsupportedPlatform,
+            "この BareMetalGpuDriver は Surface Capabilities 非対応です",
+        ))
+    }
+
+    /// ベアメタル Swapchain を作成し `(swapchain, image_handles)` を返します。
+    fn create_swapchain(&self, _desc: &PalSwapchainDesc) -> PalResult<(u64, alloc::vec::Vec<u64>)> {
+        Err(PalError::new(
+            PalErrorKind::UnsupportedPlatform,
+            "この BareMetalGpuDriver は Swapchain 非対応です",
+        ))
+    }
+
+    /// ベアメタル Swapchain を破棄します。
+    fn destroy_swapchain(&self, _swapchain: u64) -> PalResult<()> {
+        Err(PalError::new(
+            PalErrorKind::UnsupportedPlatform,
+            "この BareMetalGpuDriver は Swapchain 非対応です",
+        ))
+    }
+
+    /// ベアメタル Swapchain の次フレーム画像を取得します。
+    fn acquire_next_image(&self, _swapchain: u64, _timeout_ns: u64) -> PalResult<PalAcquireStatus> {
+        Err(PalError::new(
+            PalErrorKind::UnsupportedPlatform,
+            "この BareMetalGpuDriver は Swapchain Acquire 非対応です",
+        ))
+    }
+
+    /// ベアメタル Swapchain の画像を提示します。
+    fn present_image(&self, _swapchain: u64, _image_index: u32) -> PalResult<PalPresentStatus> {
+        Err(PalError::new(
+            PalErrorKind::UnsupportedPlatform,
+            "この BareMetalGpuDriver は Swapchain Present 非対応です",
         ))
     }
 }

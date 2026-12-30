@@ -308,6 +308,7 @@ pub fn run_phase_a_windows(repo_root: &PathBuf) -> Result<HostPhaseMetrics, Stri
     let suite_bin = target_base.join("debug").join("dotrs-gpu-test-suite.exe");
     let run_out = ProcessStartInfo::new(suite_bin.as_str())
         .working_dir(repo_root)
+        .env("DISABLE_VK_LAYER_XSPLIT", "1")
         .stdin(Stdio::Null)
         .stdout(Stdio::Piped)
         .stderr(Stdio::Piped)

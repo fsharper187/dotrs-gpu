@@ -11,6 +11,8 @@ mod graphics_safety_test;
 mod gui_early_z_test;
 mod safety_tests;
 mod sha256_shader;
+mod swapchain_safety_mock_test;
+mod swapchain_wsi_test;
 mod texture_cv_shaders;
 mod texture_cv_test;
 mod xform_shader;
@@ -123,6 +125,27 @@ fn suite_main() -> i32 {
     match graphics_safety_test::run_graphics_safety_and_mock(&dev) {
         Ok(detail) => record(&format!("graphics_safety_and_mock ({detail})"), Ok(())),
         Err(e) => record("graphics_safety_and_mock", Err(e)),
+    }
+    match swapchain_wsi_test::run_wsi_swapchain_multiframe() {
+        Ok(detail) => record(
+            &format!("wsi_swapchain_multiframe_render_and_present ({detail})"),
+            Ok(()),
+        ),
+        Err(e) => record("wsi_swapchain_multiframe_render_and_present", Err(e)),
+    }
+    match swapchain_wsi_test::run_wsi_swapchain_reconfigure_and_minimize() {
+        Ok(detail) => record(
+            &format!("wsi_swapchain_reconfigure_and_minimize ({detail})"),
+            Ok(()),
+        ),
+        Err(e) => record("wsi_swapchain_reconfigure_and_minimize", Err(e)),
+    }
+    match swapchain_safety_mock_test::run_swapchain_safety_and_mock() {
+        Ok(detail) => record(
+            &format!("swapchain_safety_and_mock_state_machine ({detail})"),
+            Ok(()),
+        ),
+        Err(e) => record("swapchain_safety_and_mock_state_machine", Err(e)),
     }
 
     Console::write_line(&format!("SUMMARY: PASS={pass} FAIL={fail}"));

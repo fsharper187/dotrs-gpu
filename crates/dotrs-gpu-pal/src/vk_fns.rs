@@ -7,6 +7,7 @@ use crate::error::{PalError, PalErrorKind, PalResult};
 use crate::vk_defs::*;
 use crate::vk_fns_gfx::GraphicsCore13Fns;
 use crate::vk_types_graphics::VkFormatProperties;
+use crate::vk_types_wsi::VkExtensionProperties;
 
 pub type PfnVoidFunction = Option<unsafe extern "system" fn()>;
 pub type PfnVkGetInstanceProcAddr =
@@ -36,6 +37,9 @@ macro_rules! load_entry_fn {
 pub struct EntryFns {
     pub get_instance_proc_addr: PfnVkGetInstanceProcAddr,
     pub enumerate_instance_version: Option<unsafe extern "system" fn(*mut u32) -> VkResult>,
+    pub enumerate_instance_extension_properties: Option<
+        unsafe extern "system" fn(*const u8, *mut u32, *mut VkExtensionProperties) -> VkResult,
+    >,
     pub create_instance: unsafe extern "system" fn(
         *const VkInstanceCreateInfo,
         *const c_void,
@@ -66,6 +70,22 @@ impl EntryFns {
                 >(f)
             })
         };
+        let enumerate_instance_extension_properties = unsafe {
+            get_instance_proc_addr(
+                core::ptr::null_mut(),
+                b"vkEnumerateInstanceExtensionProperties\0".as_ptr(),
+            )
+            .map(|f| {
+                core::mem::transmute::<
+                    unsafe extern "system" fn(),
+                    unsafe extern "system" fn(
+                        *const u8,
+                        *mut u32,
+                        *mut VkExtensionProperties,
+                    ) -> VkResult,
+                >(f)
+            })
+        };
         let create_instance = load_entry_fn!(
             get_instance_proc_addr,
             core::ptr::null_mut(),
@@ -79,6 +99,7 @@ impl EntryFns {
         Ok(Self {
             get_instance_proc_addr,
             enumerate_instance_version,
+            enumerate_instance_extension_properties,
             create_instance,
         })
     }
@@ -89,6 +110,12 @@ pub struct InstanceFns {
     pub destroy_instance: unsafe extern "system" fn(VkInstance, *const c_void),
     pub enumerate_physical_devices:
         unsafe extern "system" fn(VkInstance, *mut u32, *mut VkPhysicalDevice) -> VkResult,
+    pub enumerate_device_extension_properties: unsafe extern "system" fn(
+        VkPhysicalDevice,
+        *const u8,
+        *mut u32,
+        *mut VkExtensionProperties,
+    ) -> VkResult,
     pub get_physical_device_properties2:
         unsafe extern "system" fn(VkPhysicalDevice, *mut VkPhysicalDeviceProperties2),
     pub get_physical_device_features2:
@@ -123,6 +150,17 @@ impl InstanceFns {
                 inst,
                 b"vkEnumeratePhysicalDevices\0",
                 unsafe extern "system" fn(VkInstance, *mut u32, *mut VkPhysicalDevice) -> VkResult
+            ),
+            enumerate_device_extension_properties: load_entry_fn!(
+                gipa,
+                inst,
+                b"vkEnumerateDeviceExtensionProperties\0",
+                unsafe extern "system" fn(
+                    VkPhysicalDevice,
+                    *const u8,
+                    *mut u32,
+                    *mut VkExtensionProperties,
+                ) -> VkResult
             ),
             get_physical_device_properties2: load_entry_fn!(
                 gipa,
@@ -183,6 +221,7 @@ impl InstanceFns {
 pub struct DeviceCore13Fns {
     pub destroy_device: unsafe extern "system" fn(VkDevice, *const c_void),
     pub device_wait_idle: unsafe extern "system" fn(VkDevice) -> VkResult,
+    pub get_device_queue: unsafe extern "system" fn(VkDevice, u32, u32, *mut VkQueue),
     pub get_device_queue2:
         unsafe extern "system" fn(VkDevice, *const VkDeviceQueueInfo2, *mut VkQueue),
     pub queue_submit2:

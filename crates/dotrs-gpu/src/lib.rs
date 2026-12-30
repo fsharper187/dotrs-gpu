@@ -11,9 +11,13 @@ mod device_gfx;
 mod device_ops;
 mod device_submit;
 mod device_submit_gfx;
+mod device_swapchain;
+mod device_swapchain_submit;
+mod device_swapchain_util;
 mod instance;
 mod mock;
 mod mock_gfx;
+mod surface_registry;
 
 pub use allocator::{AllocationDomain, AllocatorStats};
 pub use capabilities::{
@@ -43,7 +47,11 @@ pub use render_types::{
     DrawIndexedIndirectCommand, DrawIndirectArgs, DrawIndirectCommand, IndexFormat, LoadOp,
     RenderArea, RenderPassDescriptor, ScissorRect, StoreOp, TextureFormat, Viewport,
 };
-pub use surface::{SurfaceHandle, SwapchainDescriptor};
+pub use surface::{
+    AcquireOutcome, CompositeAlpha, CompositeAlphaFlags, HiddenTestSurfaceTarget,
+    MockSwapchainStatus, PresentMode, PresentOutcome, ReconfigureOutcome, SurfaceCapabilities,
+    SurfaceDescriptor, SurfaceFormatPreference, SurfaceHandle, SwapchainDescriptor, SwapchainFrame,
+};
 pub use texture::{
     AddressMode, BufferTextureCopyRegion, FilterMode, SamplerDescriptor, TextureAspect,
     TextureBarrier, TextureCopyRegion, TextureDescriptor, TextureDimension, TextureLayout,

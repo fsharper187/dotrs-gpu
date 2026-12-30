@@ -37,7 +37,7 @@ dependencies = [
 
 [[package]]
 name = "dotrs-gpu"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "dotrs",
  "dotrs-gpu-pal",
@@ -45,7 +45,7 @@ dependencies = [
 
 [[package]]
 name = "dotrs-gpu-link-probe"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "dotrs",
  "dotrs-gpu",
@@ -54,7 +54,7 @@ dependencies = [
 
 [[package]]
 name = "dotrs-gpu-none-link"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "dotrs",
  "dotrs-gpu",
@@ -63,21 +63,21 @@ dependencies = [
 
 [[package]]
 name = "dotrs-gpu-pal"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "dotrs",
 ]
 
 [[package]]
 name = "dotrs-gpu-runner"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "dotrs",
 ]
 
 [[package]]
 name = "dotrs-gpu-test-suite"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "dotrs",
  "dotrs-gpu",

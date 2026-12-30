@@ -10,12 +10,13 @@ use dotrs_gpu::spirv::{
     BuiltIn, Decoration, ExecutionModel, SpirvBuilder, StorageClass, verify_words,
 };
 use dotrs_gpu::{
-    BackendPreference, BareMetalGpuDriver, BufferDescriptor, BufferTextureCopyRegion, BufferUsage,
-    ColorAttachment, ColorTargetState, CommandEncoder, DeviceDescriptor, FragmentState, Instance,
-    InstanceDescriptor, MemoryLocation, PrimitiveState, QueueRole, RenderArea,
-    RenderPassDescriptor, RenderPipelineDescriptor, SamplerDescriptor, TextureBarrier,
-    TextureDescriptor, TextureFormat, TextureLayout, TextureUsage, VertexState, Viewport,
-    try_register_gpu_driver,
+    AcquireOutcome, BackendPreference, BareMetalGpuDriver, BufferDescriptor,
+    BufferTextureCopyRegion, BufferUsage, ColorAttachment, ColorTargetState, CommandEncoder,
+    DeviceDescriptor, FragmentState, Instance, InstanceDescriptor, MemoryLocation, PresentOutcome,
+    PrimitiveState, QueueRole, ReconfigureOutcome, RenderArea, RenderPassDescriptor,
+    RenderPipelineDescriptor, SamplerDescriptor, SurfaceDescriptor, SurfaceHandle,
+    SwapchainDescriptor, TextureBarrier, TextureDescriptor, TextureFormat, TextureLayout,
+    TextureUsage, VertexState, Viewport, try_register_gpu_driver,
 };
 use dotrs_gpu_pal::{PalError, PalErrorKind, PalResult};
 
@@ -229,6 +230,53 @@ fn none_main() -> i32 {
                 }
             }
         }
+        // v0.3 Surface / Swapchain カバレッジ（+soft-float 監査対象）
+        if let Ok(surf) =
+            inst.try_create_surface(&SurfaceDescriptor::new(SurfaceHandle::BareMetal {
+                display_id: 0,
+                framebuffer_token: 1,
+            }))
+            && let Ok(caps) = dev.try_surface_capabilities(surf)
+            && !caps.formats.is_empty()
+            && let Ok(sc) = dev.try_create_swapchain(&SwapchainDescriptor::new(surf, 64, 64))
+            && let Ok(AcquireOutcome::Acquired(frame)) = dev.try_acquire_next_frame(sc, 0)
+        {
+            let mut senc = CommandEncoder::new();
+            let _ = senc.try_texture_barrier(&[TextureBarrier::new(
+                frame.texture,
+                TextureLayout::Undefined,
+                TextureLayout::ColorAttachment,
+            )]);
+            let _ = senc.try_begin_render_pass(&RenderPassDescriptor {
+                color_attachments: &[ColorAttachment::clear(frame.view, [0.0, 1.0, 0.0, 1.0])],
+                depth_stencil_attachment: None,
+                render_area: RenderArea::new(frame.width, frame.height),
+            });
+            let _ = senc.try_end_render_pass();
+            let _ = senc.try_texture_barrier(&[TextureBarrier::new(
+                frame.texture,
+                TextureLayout::ColorAttachment,
+                TextureLayout::PresentSrc,
+            )]);
+            if let Ok((_, PresentOutcome::Presented)) = dev.try_submit_and_present(senc, &frame)
+                && matches!(
+                    dev.try_reconfigure_swapchain(sc, 0, 0),
+                    Ok(ReconfigureOutcome::Minimized)
+                )
+                && matches!(
+                    dev.try_reconfigure_swapchain(sc, 128, 64),
+                    Ok(ReconfigureOutcome::Ready {
+                        width: 128,
+                        height: 64,
+                        ..
+                    })
+                )
+                && dev.try_destroy_swapchain(sc).is_ok()
+                && inst.try_destroy_surface(surf).is_ok()
+            {
+                score = score.saturating_add(1);
+            }
+        }
     }
 
     if try_register_gpu_driver(&DUMMY_DRIVER).is_ok()
@@ -246,7 +294,7 @@ fn none_main() -> i32 {
         score = score.saturating_add(1);
     }
 
-    if black_box(score) >= 6 { 0 } else { 1 }
+    if black_box(score) >= 7 { 0 } else { 1 }
 }
 
 dotrs::entry!(none_main);

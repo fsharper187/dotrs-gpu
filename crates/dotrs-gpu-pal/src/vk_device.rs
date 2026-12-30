@@ -10,6 +10,7 @@ use crate::vk_cmd::record_and_submit;
 use crate::vk_defs::*;
 use crate::vk_fns::{DeviceCore13Fns, DeviceExtFns};
 use crate::vk_session::{VkInstanceInner, vk_check};
+use crate::vk_wsi::DeviceSwapchainFns;
 
 pub(crate) struct MappedChunk {
     pub(crate) memory: VkDeviceMemory,
@@ -28,6 +29,7 @@ pub struct VkDeviceHandle {
     pub(crate) device: VkDevice,
     pub(crate) fns: DeviceCore13Fns,
     pub(crate) _ext_fns: DeviceExtFns,
+    pub(crate) swapchain_fns: Option<DeviceSwapchainFns>,
     pub(crate) capabilities: PalCapabilities,
     pub(crate) memory_types: Vec<PalMemoryType>,
     pub(crate) unified_queue: VkQueue,
@@ -38,11 +40,11 @@ pub struct VkDeviceHandle {
     pub(crate) transfer_family: u32,
     pub(crate) timeline: VkSemaphore,
     pub(crate) unified_cmd_pool: VkCommandPool,
-    pub(crate) unified_cmd_buf: VkCommandBuffer,
+    pub(crate) unified_cmd_bufs: Mutex<Vec<(u64, VkCommandBuffer)>>,
     pub(crate) compute_cmd_pool: VkCommandPool,
-    pub(crate) compute_cmd_buf: VkCommandBuffer,
+    pub(crate) compute_cmd_bufs: Mutex<Vec<(u64, VkCommandBuffer)>>,
     pub(crate) transfer_cmd_pool: VkCommandPool,
-    pub(crate) transfer_cmd_buf: VkCommandBuffer,
+    pub(crate) transfer_cmd_bufs: Mutex<Vec<(u64, VkCommandBuffer)>>,
     pub(crate) submit_lock: Mutex<()>,
     pub(crate) next_ticket: Mutex<u64>,
     pub(crate) mapped_chunks: Mutex<Vec<MappedChunk>>,
@@ -335,41 +337,85 @@ impl VkDeviceHandle {
         Ok(out)
     }
 
+    fn acquire_cmd_buf(
+        &self,
+        pool: VkCommandPool,
+        ring: &Mutex<Vec<(u64, VkCommandBuffer)>>,
+        completed: u64,
+    ) -> PalResult<VkCommandBuffer> {
+        let mut list = ring.lock();
+        for &(done_ticket, cb) in list.iter() {
+            if done_ticket <= completed {
+                return Ok(cb);
+            }
+        }
+        let cb_info = VkCommandBufferAllocateInfo {
+            sType: VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO,
+            pNext: core::ptr::null(),
+            commandPool: pool,
+            level: VK_COMMAND_BUFFER_LEVEL_PRIMARY,
+            commandBufferCount: 1,
+        };
+        let mut cb: VkCommandBuffer = core::ptr::null_mut();
+        let rc = unsafe { (self.fns.allocate_command_buffers)(self.device, &cb_info, &mut cb) };
+        vk_check(rc, "vkAllocateCommandBuffers (ring 拡張) に失敗しました")?;
+        list.push((0, cb));
+        Ok(cb)
+    }
+
+    fn record_cmd_buf_ticket(
+        ring: &Mutex<Vec<(u64, VkCommandBuffer)>>,
+        cb: VkCommandBuffer,
+        ticket: u64,
+    ) {
+        let mut list = ring.lock();
+        for entry in list.iter_mut() {
+            if entry.1 == cb {
+                entry.0 = ticket;
+                return;
+            }
+        }
+    }
+
+    pub(crate) fn acquire_unified_cmd_buf(&self, completed: u64) -> PalResult<VkCommandBuffer> {
+        self.acquire_cmd_buf(self.unified_cmd_pool, &self.unified_cmd_bufs, completed)
+    }
+
+    pub(crate) fn record_unified_cmd_buf_ticket(&self, cb: VkCommandBuffer, ticket: u64) {
+        Self::record_cmd_buf_ticket(&self.unified_cmd_bufs, cb, ticket);
+    }
+
     pub fn submit_commands(&self, role: PalQueueRole, commands: &[PalCommand]) -> PalResult<u64> {
         let _guard = self.submit_lock.lock();
+        let completed = self.completed_ticket()?;
         let ticket = {
             let mut next = self.next_ticket.lock();
             *next = next.saturating_add(1);
             *next
         };
-        let (queue, cmd_pool, cmd_buf) = match role {
+        let (target_q, target_pool, target_ring) = match role {
             PalQueueRole::Unified => (
                 self.unified_queue,
                 self.unified_cmd_pool,
-                self.unified_cmd_buf,
+                &self.unified_cmd_bufs,
             ),
-            PalQueueRole::AsyncCompute => (
+            PalQueueRole::AsyncCompute if !self.compute_queue.is_null() => (
                 self.compute_queue,
                 self.compute_cmd_pool,
-                self.compute_cmd_buf,
+                &self.compute_cmd_bufs,
             ),
-            PalQueueRole::DedicatedTransfer => (
+            PalQueueRole::DedicatedTransfer if !self.transfer_queue.is_null() => (
                 self.transfer_queue,
                 self.transfer_cmd_pool,
-                self.transfer_cmd_buf,
+                &self.transfer_cmd_bufs,
             ),
-        };
-        let (target_q, target_pool, target_buf) = if queue.is_null() {
-            (
+            _ => (
                 self.unified_queue,
                 self.unified_cmd_pool,
-                self.unified_cmd_buf,
-            )
-        } else {
-            (queue, cmd_pool, cmd_buf)
+                &self.unified_cmd_bufs,
+            ),
         };
-        let rc = unsafe { (self.fns.reset_command_pool)(self.device, target_pool, 0) };
-        vk_check(rc, "vkResetCommandPool に失敗しました")?;
+        let target_buf = self.acquire_cmd_buf(target_pool, target_ring, completed)?;
         record_and_submit(
             &self.fns,
             target_buf,
@@ -379,6 +425,7 @@ impl VkDeviceHandle {
             commands,
             self.capabilities.multi_draw_indirect,
         )?;
+        Self::record_cmd_buf_ticket(target_ring, target_buf, ticket);
         Ok(ticket)
     }
 }

@@ -1,0 +1,9 @@
+[package]
+name = "dotrs-gpu"
+version.workspace = true
+edition.workspace = true
+license-file.workspace = true
+
+[dependencies]
+dotrs = { workspace = true, features = ["numerics"] }
+dotrs-gpu-pal = { workspace = true }

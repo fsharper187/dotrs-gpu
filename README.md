@@ -1,0 +1,91 @@
+# dotrs-gpu (v0.1.0)
+
+`dotrs` を基盤とする、外部 `crates.io` 依存ゼロ・`#![no_std] + alloc`・Vulkan 1.3 動的ロード隔離型の汎用 GPGPU ＆ 2D/3D 描画基盤ライブラリです。
+
+## 主な特徴
+
+- **外部クレート依存ゼロ・`#![no_std] + alloc`**：`edition = "2024"`・`panic = "abort"`・`proc-macro` 完全禁止。
+- **`unsafe` と OS 依存の 1 クレート完全隔離**：動的ロード・Vulkan 1.3 C ABI 関数テーブル・境界検査付きマップメモリ転送・`BareMetalGpuDriver` VTable は `crates/dotrs-gpu-pal` のみに閉じ込め、その他全クレート（テスト・ランナー含む）は `#![forbid(unsafe_code)]` かつ OS `#[cfg]` ゼロです。
+- **Vulkan 1.3 静的リンク完全排除**：Windows は `KERNEL32.dll` の `LoadLibraryExW`（既定 `LOAD_LIBRARY_SEARCH_SYSTEM32`）、Linux（glibc / musl）は `libc` の `dlopen` / `dlsym` のみを使用し、`vulkan-1.lib` / `-lvulkan` / `user32` / `gdi32` / `libX11` / `libxcb` / `libwayland` への静的リンクをゼロに保ちます。
+- **世代付きハンドル＋Timeline Semaphore 連動遅延破棄**：Use-After-Free・二重解放を `GpuErrorKind::StaleHandle` で構造的に遮断し、GPU 完了確認後に VRAM とサブアロケータ領域を回収します。
+- **GPGPU 4 布石＋ゲームエンジン / GUI 4 布石**：
+  - `DeviceCapabilities`（int64/int16、8/16-bit Storage、Subgroup、BDA、Descriptor Indexing、Timestamp 等 21 項目）
+  - `QueueRole`（`Unified` / `AsyncCompute` / `DedicatedTransfer`）マルチキュー＆単一キュー自動縮退
+  - 2 経路サブアロケータ（16 MiB チャンクフリーリスト＋隣接結合 coalescing ／ 4 MiB 超大口専用確保）＋ `GpuAddress(u64)`
+  - GPU タイムスタンプ計測 `QueryPool`（ナノ秒変換・`timestamp_valid_bits` 折り返し対応）
+  - `dispatch_indirect`、Bindless `BindingFlags`、HDR / Reverse-Z / Dual-Source Blending / MRT 記述子型、`SurfaceHandle` 整数記述子
+- **Pure Safe Rust 製 SPIR-V 検証ローダ＆型付き最小 `SpirvBuilder`**：外部コンパイラ不要で Vulkan 1.3 / Mesa NIR 厳格準拠の Compute シェーダ（Section 2.4 順序・`OpEntryPoint` インターフェース列挙・ローカル変数先頭集約）を生成し、構造検証（`verify_words`）を通過させてから投入します。
+- **`MockBackend` ＆ `BareMetalGpuDriver` VTable**：GPU 非搭載環境・UEFI・ベアメタルでも全 API の検証および独自ドライバ差し込みが可能です。
+
+## ワークスペース構成と全 5 ターゲット対応
+
+| パス | `unsafe` / OS 分岐 | 役割 |
+| :--- | :--- | :--- |
+| `crates/dotrs-gpu-pal` | 唯一許容 | Vulkan 1.3 動的ロード、3 段階＋拡張関数テーブル、境界検査付きマップメモリ、`BareMetalGpuDriver` VTable |
+| `crates/dotrs-gpu` | `#![forbid(unsafe_code)]` | 世代付きハンドル、遅延破棄、2 経路サブアロケータ、SPIR-V 検証ローダ＆ビルダ、Safe Compute API、`MockBackend` |
+| `tests/link-probe` | `#![forbid(unsafe_code)]` | Windows PE / Linux ELF 非リンク監査用 `cdylib` プローブ |
+| `tests/none-link` | `#![forbid(unsafe_code)]` | `x86_64-unknown-uefi` / `x86_64-unknown-none` 静的リンク・`+soft-float` 監査バイナリ |
+| `tests/suite` | `#![forbid(unsafe_code)]` | 256 並列 GPU SHA-256、Indirect 引数生成＋1,024 頂点 `Matrix4x4` 変換、縮退・異常系・安全性検証 |
+| `tests/runner` | `#![forbid(unsafe_code)]` | `setup-gpu` 冪等セットアップ ＆ 全 5 フェーズ検証・静的機械品質監査ランナー |
+
+| ターゲット | バックエンド | 検証内容 |
+| :--- | :--- | :--- |
+| `x86_64-pc-windows-msvc` | `vulkan-1.dll` 動的ロード / `Mock` | ビルド ≤5.0s・実機 GPU 全テスト・PE 非リンク監査（`KERNEL32.dll` のみ） |
+| `x86_64-unknown-linux-gnu` | `libvulkan.so.1` 動的ロード / `Mock` | ビルド ≤10.0s・WSL Debian Lavapipe 全テスト・ELF 非リンク監査 |
+| `x86_64-unknown-linux-musl` | `libvulkan.so.1` 動的ロード / `Mock` | ビルド ≤10.0s・WSL Alpine Lavapipe 全テスト・ELF 非リンク監査 |
+| `x86_64-unknown-uefi` | `BareMetalGpuDriver` / `Mock` | ビルド ≤5.0s・`.efi` 外部 DLL import 0 件 |
+| `x86_64-unknown-none` | `BareMetalGpuDriver` / `Mock` | ビルド ≤5.0s・ELF `NEEDED` 0 件・`PT_DYNAMIC` 不在・`xmm`/`ymm`/`zmm` 0 件 |
+
+## 検証・セットアップコマンド
+
+```sh
+cargo setup-gpu   # 3 環境（Windows / WSL Debian / WSL Alpine）＋クロスターゲット冪等診断・導入
+cargo test-all    # 静的品質監査 ＋ Phase A〜E 全 5 フェーズ自動検証
+cargo test-uefi   # Phase D（UEFI）単体実行
+cargo test-none   # Phase E（Bare-Metal）単体実行
+```
+
+## 最小使用例
+
+```rust
+use dotrs_gpu::{
+    BackendPreference, BufferDescriptor, BufferUsage, DeviceDescriptor, Instance,
+    InstanceDescriptor, MemoryLocation,
+};
+
+pub fn create_mock_buffer() -> dotrs_gpu::GpuResult<()> {
+    let inst = Instance::try_create(
+        &InstanceDescriptor::new("example").with_backend(BackendPreference::Mock),
+    )?;
+    let dev = inst.try_create_device(&DeviceDescriptor::new())?;
+    let buf = dev.try_create_buffer(&BufferDescriptor::new(
+        256,
+        BufferUsage::STORAGE,
+        MemoryLocation::CpuToGpu,
+    ))?;
+    dev.try_write_buffer(buf, 0, &[1, 2, 3, 4])?;
+    dev.try_destroy_buffer(buf)?;
+    let _ = dev.try_collect_garbage()?;
+    Ok(())
+}
+```
+
+## デュアルライセンス（`MITNC-1.0 OR Commercial`）
+
+本ソフトウェアは **MIT + NO CLAUDE License (MITNC-1.0)**（`LICENSE-MITNC`）と **個別商用ライセンス**（`LICENSE-COMMERCIAL`）の選択制デュアルライセンスで提供されます（標準 MIT ライセンスではありません）。詳細は `LICENSE`・`LICENSE-MITNC`・`LICENSE-COMMERCIAL` を参照してください。
+
+- リポジトリ: https://github.com/fsharper187/dotrs-gpu
+- オーナーアカウント: https://github.com/fsharper187
+
+## 外部 Pull Request 非受付方針
+
+単独著作権保持およびサプライチェーン安全性維持のため、本リポジトリでは **外部からの Pull Request（コードおよび文書の提出）を一切受け付けておりません**。
+
+## 商標免責
+
+本プロジェクトは独立した個人の研究開発プロジェクトであり、以下の各社・団体および製品とは一切関係ありません。
+
+- Microsoft Corporation（`.NET`, `C#`, `Windows` 等の名称は各社の商標または登録商標です）
+- Google LLC（`Gemini` 等の名称は同社の商標または登録商標です）
+- The Khronos Group Inc.（`Vulkan`, `SPIR-V` 等の名称は同団体の商標または登録商標です）
+- Anthropic, PBC（`Claude` 等の名称は同社の商標または登録商標です）

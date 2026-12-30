@@ -1,0 +1,374 @@
+use alloc::vec::Vec;
+
+use crate::error::{PalError, PalErrorKind, PalResult};
+use crate::types::{
+    PalBindingDesc, PalBufferBindEntry, PalBufferDesc, PalDescriptorType, PalShaderStage,
+};
+use crate::vk_defs::*;
+use crate::vk_device::VkDeviceHandle;
+use crate::vk_session::vk_check;
+
+fn descriptor_type_to_vk(kind: PalDescriptorType) -> i32 {
+    match kind {
+        PalDescriptorType::Sampler => 0,
+        PalDescriptorType::CombinedImageSampler => 1,
+        PalDescriptorType::SampledImage => 2,
+        PalDescriptorType::StorageImage => 3,
+        PalDescriptorType::UniformBuffer => 6,
+        PalDescriptorType::StorageBuffer => 7,
+    }
+}
+
+impl VkDeviceHandle {
+    pub fn create_buffer(&self, desc: PalBufferDesc) -> PalResult<(u64, u64, u64, u32)> {
+        let info = VkBufferCreateInfo {
+            sType: VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO,
+            pNext: core::ptr::null(),
+            flags: 0,
+            size: desc.size.max(4),
+            usage: desc.usage.0,
+            sharingMode: 0,
+            queueFamilyIndexCount: 0,
+            pQueueFamilyIndices: core::ptr::null(),
+        };
+        let mut buf: VkBuffer = 0;
+        let rc =
+            unsafe { (self.fns.create_buffer)(self.device, &info, core::ptr::null(), &mut buf) };
+        vk_check(rc, "vkCreateBuffer に失敗しました")?;
+        let req_in = VkBufferMemoryRequirementsInfo2 {
+            sType: VK_STRUCTURE_TYPE_BUFFER_MEMORY_REQUIREMENTS_INFO_2,
+            pNext: core::ptr::null(),
+            buffer: buf,
+        };
+        let mut req_out = VkMemoryRequirements2 {
+            sType: VK_STRUCTURE_TYPE_MEMORY_REQUIREMENTS_2,
+            pNext: core::ptr::null_mut(),
+            memoryRequirements: VkMemoryRequirements {
+                size: 0,
+                alignment: 1,
+                memoryTypeBits: 0,
+            },
+        };
+        unsafe { (self.fns.get_buffer_memory_requirements2)(self.device, &req_in, &mut req_out) };
+        let r = req_out.memoryRequirements;
+        Ok((buf, r.size, r.alignment.max(1), r.memoryTypeBits))
+    }
+
+    pub fn bind_buffer_memory(&self, buffer: u64, memory: u64, offset: u64) -> PalResult<()> {
+        let bind = VkBindBufferMemoryInfo {
+            sType: VK_STRUCTURE_TYPE_BIND_BUFFER_MEMORY_INFO,
+            pNext: core::ptr::null(),
+            buffer,
+            memory,
+            memoryOffset: offset,
+        };
+        let rc = unsafe { (self.fns.bind_buffer_memory2)(self.device, 1, &bind) };
+        vk_check(rc, "vkBindBufferMemory2 に失敗しました")
+    }
+
+    pub fn buffer_device_address(&self, buffer: u64) -> PalResult<u64> {
+        if !self.capabilities.buffer_device_address {
+            return Err(PalError::new(
+                PalErrorKind::UnsupportedPlatform,
+                "Buffer Device Address が非対応です",
+            ));
+        }
+        let info = VkBufferDeviceAddressInfo {
+            sType: VK_STRUCTURE_TYPE_BUFFER_DEVICE_ADDRESS_INFO,
+            pNext: core::ptr::null(),
+            buffer,
+        };
+        Ok(unsafe { (self.fns.get_buffer_device_address)(self.device, &info) })
+    }
+
+    pub fn destroy_buffer(&self, buffer: u64) {
+        if buffer != 0 {
+            unsafe { (self.fns.destroy_buffer)(self.device, buffer, core::ptr::null()) };
+        }
+    }
+
+    pub fn create_shader_module(&self, words: &[u32]) -> PalResult<u64> {
+        let code_size = words.len().checked_mul(4).ok_or_else(|| {
+            PalError::new(PalErrorKind::InvalidInput, "SPIR-V サイズが溢れました")
+        })?;
+        let info = VkShaderModuleCreateInfo {
+            sType: VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO,
+            pNext: core::ptr::null(),
+            flags: 0,
+            codeSize: code_size,
+            pCode: words.as_ptr(),
+        };
+        let mut module: VkShaderModule = 0;
+        let rc = unsafe {
+            (self.fns.create_shader_module)(self.device, &info, core::ptr::null(), &mut module)
+        };
+        vk_check(rc, "vkCreateShaderModule に失敗しました")?;
+        Ok(module)
+    }
+
+    pub fn destroy_shader_module(&self, module: u64) {
+        if module != 0 {
+            unsafe { (self.fns.destroy_shader_module)(self.device, module, core::ptr::null()) };
+        }
+    }
+
+    pub fn create_descriptor_set_layout(&self, bindings: &[PalBindingDesc]) -> PalResult<u64> {
+        let mut vk_bindings: Vec<VkDescriptorSetLayoutBinding> = Vec::with_capacity(bindings.len());
+        let mut vk_flags: Vec<VkFlags> = Vec::with_capacity(bindings.len());
+        let mut has_update_after_bind = false;
+        for b in bindings {
+            if (b.binding_flags & 0x01) != 0 {
+                has_update_after_bind = true;
+            }
+            vk_bindings.push(VkDescriptorSetLayoutBinding {
+                binding: b.binding,
+                descriptorType: descriptor_type_to_vk(b.descriptor_type),
+                descriptorCount: b.count,
+                stageFlags: b.stage_flags.0,
+                pImmutableSamplers: core::ptr::null(),
+            });
+            vk_flags.push(b.binding_flags);
+        }
+        let flags_info = VkDescriptorSetLayoutBindingFlagsCreateInfo {
+            sType: VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_BINDING_FLAGS_CREATE_INFO,
+            pNext: core::ptr::null(),
+            bindingCount: vk_flags.len() as u32,
+            pBindingFlags: vk_flags.as_ptr(),
+        };
+        let use_flags = !vk_flags.is_empty()
+            && self.capabilities.descriptor_indexing
+            && vk_flags.iter().any(|&f| f != 0);
+        let info = VkDescriptorSetLayoutCreateInfo {
+            sType: VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO,
+            pNext: if use_flags {
+                (&flags_info as *const VkDescriptorSetLayoutBindingFlagsCreateInfo).cast()
+            } else {
+                core::ptr::null()
+            },
+            flags: if has_update_after_bind && self.capabilities.descriptor_indexing {
+                VK_DESCRIPTOR_SET_LAYOUT_CREATE_UPDATE_AFTER_BIND_POOL_BIT
+            } else {
+                0
+            },
+            bindingCount: vk_bindings.len() as u32,
+            pBindings: vk_bindings.as_ptr(),
+        };
+        let mut layout: VkDescriptorSetLayout = 0;
+        let rc = unsafe {
+            (self.fns.create_descriptor_set_layout)(
+                self.device,
+                &info,
+                core::ptr::null(),
+                &mut layout,
+            )
+        };
+        vk_check(rc, "vkCreateDescriptorSetLayout に失敗しました")?;
+        Ok(layout)
+    }
+
+    pub fn destroy_descriptor_set_layout(&self, layout: u64) {
+        if layout != 0 {
+            unsafe {
+                (self.fns.destroy_descriptor_set_layout)(self.device, layout, core::ptr::null());
+            }
+        }
+    }
+
+    pub fn create_descriptor_pool_and_set(
+        &self,
+        layout: u64,
+        entries: &[PalBufferBindEntry],
+    ) -> PalResult<(u64, u64)> {
+        let mut storage_cnt = 0u32;
+        let mut uniform_cnt = 0u32;
+        for e in entries {
+            match e.descriptor_type {
+                PalDescriptorType::UniformBuffer => uniform_cnt = uniform_cnt.saturating_add(1),
+                _ => storage_cnt = storage_cnt.saturating_add(1),
+            }
+        }
+        let mut sizes: Vec<VkDescriptorPoolSize> = Vec::new();
+        if storage_cnt > 0 {
+            sizes.push(VkDescriptorPoolSize {
+                kind: 7,
+                descriptorCount: storage_cnt,
+            });
+        }
+        if uniform_cnt > 0 {
+            sizes.push(VkDescriptorPoolSize {
+                kind: 6,
+                descriptorCount: uniform_cnt,
+            });
+        }
+        if sizes.is_empty() {
+            sizes.push(VkDescriptorPoolSize {
+                kind: 7,
+                descriptorCount: 1,
+            });
+        }
+        let pool_info = VkDescriptorPoolCreateInfo {
+            sType: VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO,
+            pNext: core::ptr::null(),
+            flags: VK_DESCRIPTOR_POOL_CREATE_FREE_DESCRIPTOR_SET_BIT,
+            maxSets: 1,
+            poolSizeCount: sizes.len() as u32,
+            pPoolSizes: sizes.as_ptr(),
+        };
+        let mut pool: VkDescriptorPool = 0;
+        let rc = unsafe {
+            (self.fns.create_descriptor_pool)(self.device, &pool_info, core::ptr::null(), &mut pool)
+        };
+        vk_check(rc, "vkCreateDescriptorPool に失敗しました")?;
+
+        let alloc_info = VkDescriptorSetAllocateInfo {
+            sType: VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO,
+            pNext: core::ptr::null(),
+            descriptorPool: pool,
+            descriptorSetCount: 1,
+            pSetLayouts: &layout,
+        };
+        let mut set: VkDescriptorSet = 0;
+        let rc = unsafe { (self.fns.allocate_descriptor_sets)(self.device, &alloc_info, &mut set) };
+        if rc != VK_SUCCESS {
+            unsafe { (self.fns.destroy_descriptor_pool)(self.device, pool, core::ptr::null()) };
+            return Err(PalError::with_code(
+                PalErrorKind::BackendFailure,
+                rc,
+                "vkAllocateDescriptorSets に失敗しました",
+            ));
+        }
+
+        let buf_infos: Vec<VkDescriptorBufferInfo> = entries
+            .iter()
+            .map(|e| VkDescriptorBufferInfo {
+                buffer: e.buffer,
+                offset: e.offset,
+                range: e.range,
+            })
+            .collect();
+        let writes: Vec<VkWriteDescriptorSet> = entries
+            .iter()
+            .zip(buf_infos.iter())
+            .map(|(e, bi)| VkWriteDescriptorSet {
+                sType: VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
+                pNext: core::ptr::null(),
+                dstSet: set,
+                dstBinding: e.binding,
+                dstArrayElement: 0,
+                descriptorCount: 1,
+                descriptorType: descriptor_type_to_vk(e.descriptor_type),
+                pImageInfo: core::ptr::null(),
+                pBufferInfo: bi,
+                pTexelBufferView: core::ptr::null(),
+            })
+            .collect();
+        if !writes.is_empty() {
+            unsafe {
+                (self.fns.update_descriptor_sets)(
+                    self.device,
+                    writes.len() as u32,
+                    writes.as_ptr(),
+                    0,
+                    core::ptr::null(),
+                );
+            }
+        }
+        Ok((pool, set))
+    }
+
+    pub fn destroy_descriptor_pool(&self, pool: u64) {
+        if pool != 0 {
+            unsafe { (self.fns.destroy_descriptor_pool)(self.device, pool, core::ptr::null()) };
+        }
+    }
+
+    pub fn create_compute_pipeline(
+        &self,
+        set_layouts: &[u64],
+        push_constant_size: u32,
+        shader_module: u64,
+        entry_point: &str,
+    ) -> PalResult<(u64, u64)> {
+        let pc_range = VkPushConstantRange {
+            stageFlags: PalShaderStage::COMPUTE,
+            offset: 0,
+            size: push_constant_size,
+        };
+        let layout_info = VkPipelineLayoutCreateInfo {
+            sType: VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO,
+            pNext: core::ptr::null(),
+            flags: 0,
+            setLayoutCount: set_layouts.len() as u32,
+            pSetLayouts: set_layouts.as_ptr(),
+            pushConstantRangeCount: if push_constant_size > 0 { 1 } else { 0 },
+            pPushConstantRanges: if push_constant_size > 0 {
+                &pc_range
+            } else {
+                core::ptr::null()
+            },
+        };
+        let mut pipe_layout: VkPipelineLayout = 0;
+        let rc = unsafe {
+            (self.fns.create_pipeline_layout)(
+                self.device,
+                &layout_info,
+                core::ptr::null(),
+                &mut pipe_layout,
+            )
+        };
+        vk_check(rc, "vkCreatePipelineLayout に失敗しました")?;
+
+        let mut entry_c: Vec<u8> = entry_point.as_bytes().to_vec();
+        entry_c.push(0);
+        let pipe_info = VkComputePipelineCreateInfo {
+            sType: VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO,
+            pNext: core::ptr::null(),
+            flags: 0,
+            stage: VkPipelineShaderStageCreateInfo {
+                sType: VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
+                pNext: core::ptr::null(),
+                flags: 0,
+                stage: PalShaderStage::COMPUTE,
+                module: shader_module,
+                pName: entry_c.as_ptr(),
+                pSpecializationInfo: core::ptr::null(),
+            },
+            layout: pipe_layout,
+            basePipelineHandle: 0,
+            basePipelineIndex: -1,
+        };
+        let mut pipeline: VkPipeline = 0;
+        let rc = unsafe {
+            (self.fns.create_compute_pipelines)(
+                self.device,
+                0,
+                1,
+                &pipe_info,
+                core::ptr::null(),
+                &mut pipeline,
+            )
+        };
+        if rc != VK_SUCCESS {
+            unsafe {
+                (self.fns.destroy_pipeline_layout)(self.device, pipe_layout, core::ptr::null());
+            }
+            return Err(PalError::with_code(
+                PalErrorKind::BackendFailure,
+                rc,
+                "vkCreateComputePipelines に失敗しました",
+            ));
+        }
+        Ok((pipe_layout, pipeline))
+    }
+
+    pub fn destroy_compute_pipeline(&self, layout: u64, pipeline: u64) {
+        unsafe {
+            if pipeline != 0 {
+                (self.fns.destroy_pipeline)(self.device, pipeline, core::ptr::null());
+            }
+            if layout != 0 {
+                (self.fns.destroy_pipeline_layout)(self.device, layout, core::ptr::null());
+            }
+        }
+    }
+}

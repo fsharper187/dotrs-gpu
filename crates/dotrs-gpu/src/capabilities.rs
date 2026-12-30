@@ -1,0 +1,153 @@
+use alloc::string::String;
+
+use dotrs_gpu_pal::{PalAdapterInfo, PalAdapterKind, PalCapabilities, PalQueueRole};
+
+/// アダプタ種別です。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum AdapterKind {
+    DiscreteGpu,
+    IntegratedGpu,
+    VirtualGpu,
+    Cpu,
+    Mock,
+    BareMetal,
+    Other,
+}
+
+impl From<PalAdapterKind> for AdapterKind {
+    fn from(k: PalAdapterKind) -> Self {
+        match k {
+            PalAdapterKind::DiscreteGpu => Self::DiscreteGpu,
+            PalAdapterKind::IntegratedGpu => Self::IntegratedGpu,
+            PalAdapterKind::VirtualGpu => Self::VirtualGpu,
+            PalAdapterKind::Cpu => Self::Cpu,
+            PalAdapterKind::Other => Self::Other,
+        }
+    }
+}
+
+/// マルチキュー役割分類です。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum QueueRole {
+    Unified,
+    AsyncCompute,
+    DedicatedTransfer,
+}
+
+impl QueueRole {
+    pub(crate) const fn to_pal(self) -> PalQueueRole {
+        match self {
+            Self::Unified => PalQueueRole::Unified,
+            Self::AsyncCompute => PalQueueRole::AsyncCompute,
+            Self::DedicatedTransfer => PalQueueRole::DedicatedTransfer,
+        }
+    }
+}
+
+/// Subgroup（Warp / Wave）対応演算ビットフラグです。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
+pub struct SubgroupOperations(pub u32);
+
+impl SubgroupOperations {
+    pub const BASIC: u32 = 0x01;
+    pub const VOTE: u32 = 0x02;
+    pub const ARITHMETIC: u32 = 0x04;
+    pub const BALLOT: u32 = 0x08;
+    pub const SHUFFLE: u32 = 0x10;
+    pub const SHUFFLE_RELATIVE: u32 = 0x20;
+    pub const CLUSTERED: u32 = 0x40;
+    pub const QUAD: u32 = 0x80;
+
+    /// 指定演算に対応しているかを返します。
+    pub const fn contains(self, flag: u32) -> bool {
+        (self.0 & flag) == flag
+    }
+}
+
+/// デバイスの機能・制限詳細です（GPGPU ＆ ゲームエンジン / GUI 拡張布石）。
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct DeviceCapabilities {
+    pub shader_int64: bool,
+    pub shader_int16: bool,
+    pub storage_buffer_8bit: bool,
+    pub storage_buffer_16bit: bool,
+    pub max_compute_shared_memory_size: u32,
+    pub max_compute_workgroup_invocations: u32,
+    pub max_compute_workgroup_size: [u32; 3],
+    pub max_storage_buffer_range: u32,
+    pub subgroup_size: u32,
+    pub subgroup_supported_operations: SubgroupOperations,
+    pub buffer_device_address: bool,
+    pub timestamp_compute_and_graphics: bool,
+    pub timestamp_period_nanos: f32,
+    pub descriptor_indexing: bool,
+    pub bindless_max_sampled_images: u32,
+    pub bindless_max_storage_buffers: u32,
+    pub draw_indirect_count: bool,
+    pub dynamic_rendering: bool,
+    pub synchronization2: bool,
+    pub timeline_semaphore: bool,
+    pub dual_source_blend: bool,
+}
+
+impl From<PalCapabilities> for DeviceCapabilities {
+    fn from(c: PalCapabilities) -> Self {
+        Self {
+            shader_int64: c.shader_int64,
+            shader_int16: c.shader_int16,
+            storage_buffer_8bit: c.storage_buffer_8bit,
+            storage_buffer_16bit: c.storage_buffer_16bit,
+            max_compute_shared_memory_size: c.max_compute_shared_memory_size,
+            max_compute_workgroup_invocations: c.max_compute_workgroup_invocations,
+            max_compute_workgroup_size: c.max_compute_workgroup_size,
+            max_storage_buffer_range: c.max_storage_buffer_range,
+            subgroup_size: c.subgroup_size,
+            subgroup_supported_operations: SubgroupOperations(c.subgroup_supported_operations),
+            buffer_device_address: c.buffer_device_address,
+            timestamp_compute_and_graphics: c.timestamp_compute_and_graphics,
+            timestamp_period_nanos: c.timestamp_period_nanos,
+            descriptor_indexing: c.descriptor_indexing,
+            bindless_max_sampled_images: c.bindless_max_sampled_images,
+            bindless_max_storage_buffers: c.bindless_max_storage_buffers,
+            draw_indirect_count: c.draw_indirect_count,
+            dynamic_rendering: c.dynamic_rendering,
+            synchronization2: c.synchronization2,
+            timeline_semaphore: c.timeline_semaphore,
+            dual_source_blend: c.dual_source_blend,
+        }
+    }
+}
+
+/// 検出された物理 GPU または仮想アダプタの公開情報です。
+#[derive(Clone, Debug, PartialEq)]
+pub struct AdapterInfo {
+    pub index: usize,
+    pub name: String,
+    pub vendor_id: u32,
+    pub device_id: u32,
+    pub api_version_major: u32,
+    pub api_version_minor: u32,
+    pub api_version_patch: u32,
+    pub driver_name: String,
+    pub driver_info: String,
+    pub kind: AdapterKind,
+    pub capabilities: DeviceCapabilities,
+}
+
+impl From<&PalAdapterInfo> for AdapterInfo {
+    fn from(info: &PalAdapterInfo) -> Self {
+        Self {
+            index: info.index,
+            name: info.name.clone(),
+            vendor_id: info.vendor_id,
+            device_id: info.device_id,
+            api_version_major: (info.api_version >> 22) & 0x7F,
+            api_version_minor: (info.api_version >> 12) & 0x3FF,
+            api_version_patch: info.api_version & 0xFFF,
+            driver_name: info.driver_name.clone(),
+            driver_info: info.driver_info.clone(),
+            kind: AdapterKind::from(info.kind),
+            capabilities: DeviceCapabilities::from(info.capabilities),
+        }
+    }
+}

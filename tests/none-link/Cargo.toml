@@ -1,0 +1,18 @@
+[package]
+name = "dotrs-gpu-none-link"
+version.workspace = true
+edition.workspace = true
+license-file.workspace = true
+
+[[bin]]
+name = "dotrs-gpu-none-link"
+path = "src/main.rs"
+harness = false
+test = false
+doctest = false
+bench = false
+
+[dependencies]
+dotrs = { workspace = true, features = ["standalone-runtime", "numerics"] }
+dotrs-gpu = { workspace = true }
+dotrs-gpu-pal = { workspace = true }

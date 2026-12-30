@@ -1,0 +1,13 @@
+[package]
+name = "dotrs-gpu-link-probe"
+version.workspace = true
+edition.workspace = true
+license-file.workspace = true
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+dotrs = { workspace = true, features = ["standalone-runtime", "numerics"] }
+dotrs-gpu = { workspace = true }
+dotrs-gpu-pal = { workspace = true, features = ["cdylib-probe"] }

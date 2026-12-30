@@ -5,9 +5,14 @@
 
 extern crate alloc;
 
+mod engine_indirect_mrt_test;
 mod gpgpu_tests;
+mod graphics_safety_test;
+mod gui_early_z_test;
 mod safety_tests;
 mod sha256_shader;
+mod texture_cv_shaders;
+mod texture_cv_test;
 mod xform_shader;
 
 use alloc::format;
@@ -102,6 +107,22 @@ fn suite_main() -> i32 {
             "Indirect 引数生成＋dispatch_indirect＋1024 頂点変換",
             Err(e),
         ),
+    }
+    match gui_early_z_test::run_gui_early_z_atlas_blend(&dev) {
+        Ok(detail) => record(&format!("gui_early_z_atlas_blend ({detail})"), Ok(())),
+        Err(e) => record("gui_early_z_atlas_blend", Err(e)),
+    }
+    match engine_indirect_mrt_test::run_engine_indirect_mrt_reverse_z(&dev) {
+        Ok(detail) => record(&format!("engine_indirect_mrt_reverse_z ({detail})"), Ok(())),
+        Err(e) => record("engine_indirect_mrt_reverse_z", Err(e)),
+    }
+    match texture_cv_test::run_texture_array_mip_storage_cv(&dev) {
+        Ok(detail) => record(&format!("texture_array_mip_storage_cv ({detail})"), Ok(())),
+        Err(e) => record("texture_array_mip_storage_cv", Err(e)),
+    }
+    match graphics_safety_test::run_graphics_safety_and_mock(&dev) {
+        Ok(detail) => record(&format!("graphics_safety_and_mock ({detail})"), Ok(())),
+        Err(e) => record("graphics_safety_and_mock", Err(e)),
     }
 
     Console::write_line(&format!("SUMMARY: PASS={pass} FAIL={fail}"));

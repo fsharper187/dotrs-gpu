@@ -1,45 +1,31 @@
 use alloc::vec::Vec;
 
-use crate::spirv::builder::{SpirvBuilder, SpirvId, push_inst};
+use crate::spirv::SpirvId;
+use crate::spirv::builder_core::{SpirvBuilder, push_inst};
 
 impl SpirvBuilder {
-    fn emit_body(&mut self, opcode: u16, operands: &[u32]) {
+    pub(crate) fn emit_body(&mut self, opcode: u16, operands: &[u32]) {
         if let Some(f) = self.active_fn.as_mut() {
             push_inst(&mut f.body, opcode, operands);
         }
     }
 
-    fn emit_res1(&mut self, opcode: u16, ty: SpirvId, a: SpirvId) -> SpirvId {
+    pub(crate) fn emit_res1(&mut self, opcode: u16, ty: SpirvId, a: SpirvId) -> SpirvId {
         let id = self.alloc_id();
         self.emit_body(opcode, &[ty.0, id.0, a.0]);
         id
     }
 
-    fn emit_res2(&mut self, opcode: u16, ty: SpirvId, a: SpirvId, b: SpirvId) -> SpirvId {
+    pub(crate) fn emit_res2(
+        &mut self,
+        opcode: u16,
+        ty: SpirvId,
+        a: SpirvId,
+        b: SpirvId,
+    ) -> SpirvId {
         let id = self.alloc_id();
         self.emit_body(opcode, &[ty.0, id.0, a.0, b.0]);
         id
-    }
-
-    pub fn access_chain(&mut self, ptr_ty: SpirvId, base: SpirvId, indices: &[SpirvId]) -> SpirvId {
-        let id = self.alloc_id();
-        let mut ops = Vec::with_capacity(indices.len().saturating_add(3));
-        ops.push(ptr_ty.0);
-        ops.push(id.0);
-        ops.push(base.0);
-        for idx in indices {
-            ops.push(idx.0);
-        }
-        self.emit_body(65, &ops);
-        id
-    }
-
-    pub fn load(&mut self, ty: SpirvId, ptr: SpirvId) -> SpirvId {
-        self.emit_res1(61, ty, ptr)
-    }
-
-    pub fn store(&mut self, ptr: SpirvId, value: SpirvId) {
-        self.emit_body(62, &[ptr.0, value.0]);
     }
 
     pub fn iadd(&mut self, ty: SpirvId, a: SpirvId, b: SpirvId) -> SpirvId {
@@ -60,6 +46,10 @@ impl SpirvBuilder {
 
     pub fn umod(&mut self, ty: SpirvId, a: SpirvId, b: SpirvId) -> SpirvId {
         self.emit_res2(137, ty, a, b)
+    }
+
+    pub fn snegate(&mut self, ty: SpirvId, a: SpirvId) -> SpirvId {
+        self.emit_res1(126, ty, a)
     }
 
     pub fn iadd_carry(&mut self, result_struct_ty: SpirvId, a: SpirvId, b: SpirvId) -> SpirvId {
@@ -125,6 +115,10 @@ impl SpirvBuilder {
         self.bitwise_or(u32_ty, hi, lo)
     }
 
+    pub fn fnegate(&mut self, ty: SpirvId, a: SpirvId) -> SpirvId {
+        self.emit_res1(127, ty, a)
+    }
+
     pub fn fadd(&mut self, ty: SpirvId, a: SpirvId, b: SpirvId) -> SpirvId {
         self.emit_res2(129, ty, a, b)
     }
@@ -139,6 +133,26 @@ impl SpirvBuilder {
 
     pub fn fdiv(&mut self, ty: SpirvId, a: SpirvId, b: SpirvId) -> SpirvId {
         self.emit_res2(136, ty, a, b)
+    }
+
+    pub fn convert_f_to_u(&mut self, dst_ty: SpirvId, val: SpirvId) -> SpirvId {
+        self.emit_res1(109, dst_ty, val)
+    }
+
+    pub fn convert_f_to_s(&mut self, dst_ty: SpirvId, val: SpirvId) -> SpirvId {
+        self.emit_res1(110, dst_ty, val)
+    }
+
+    pub fn convert_s_to_f(&mut self, dst_ty: SpirvId, val: SpirvId) -> SpirvId {
+        self.emit_res1(111, dst_ty, val)
+    }
+
+    pub fn convert_u_to_f(&mut self, dst_ty: SpirvId, val: SpirvId) -> SpirvId {
+        self.emit_res1(112, dst_ty, val)
+    }
+
+    pub fn bitcast(&mut self, dst_ty: SpirvId, val: SpirvId) -> SpirvId {
+        self.emit_res1(124, dst_ty, val)
     }
 
     pub fn vector_compose(&mut self, vec_ty: SpirvId, elems: &[SpirvId]) -> SpirvId {
@@ -169,6 +183,28 @@ impl SpirvBuilder {
         id
     }
 
+    pub fn vector_shuffle(
+        &mut self,
+        vec_ty: SpirvId,
+        v1: SpirvId,
+        v2: SpirvId,
+        comps: &[u32],
+    ) -> SpirvId {
+        let id = self.alloc_id();
+        let mut ops = Vec::with_capacity(comps.len().saturating_add(4));
+        ops.push(vec_ty.0);
+        ops.push(id.0);
+        ops.push(v1.0);
+        ops.push(v2.0);
+        ops.extend_from_slice(comps);
+        self.emit_body(79, &ops);
+        id
+    }
+
+    pub fn vector_times_scalar(&mut self, vec_ty: SpirvId, v: SpirvId, s: SpirvId) -> SpirvId {
+        self.emit_res2(142, vec_ty, v, s)
+    }
+
     pub fn matrix_times_vector(
         &mut self,
         vec_ty: SpirvId,
@@ -197,6 +233,11 @@ impl SpirvBuilder {
         self.emit_res2(172, bty, a, b)
     }
 
+    pub fn sgreater_than(&mut self, a: SpirvId, b: SpirvId) -> SpirvId {
+        let bty = self.type_bool();
+        self.emit_res2(173, bty, a, b)
+    }
+
     pub fn ugreater_than_equal(&mut self, a: SpirvId, b: SpirvId) -> SpirvId {
         let bty = self.type_bool();
         self.emit_res2(174, bty, a, b)
@@ -207,9 +248,44 @@ impl SpirvBuilder {
         self.emit_res2(176, bty, a, b)
     }
 
+    pub fn sless_than(&mut self, a: SpirvId, b: SpirvId) -> SpirvId {
+        let bty = self.type_bool();
+        self.emit_res2(177, bty, a, b)
+    }
+
     pub fn uless_than_equal(&mut self, a: SpirvId, b: SpirvId) -> SpirvId {
         let bty = self.type_bool();
         self.emit_res2(178, bty, a, b)
+    }
+
+    pub fn ford_equal(&mut self, a: SpirvId, b: SpirvId) -> SpirvId {
+        let bty = self.type_bool();
+        self.emit_res2(180, bty, a, b)
+    }
+
+    pub fn ford_not_equal(&mut self, a: SpirvId, b: SpirvId) -> SpirvId {
+        let bty = self.type_bool();
+        self.emit_res2(182, bty, a, b)
+    }
+
+    pub fn ford_less_than(&mut self, a: SpirvId, b: SpirvId) -> SpirvId {
+        let bty = self.type_bool();
+        self.emit_res2(184, bty, a, b)
+    }
+
+    pub fn ford_greater_than(&mut self, a: SpirvId, b: SpirvId) -> SpirvId {
+        let bty = self.type_bool();
+        self.emit_res2(186, bty, a, b)
+    }
+
+    pub fn ford_less_than_equal(&mut self, a: SpirvId, b: SpirvId) -> SpirvId {
+        let bty = self.type_bool();
+        self.emit_res2(188, bty, a, b)
+    }
+
+    pub fn ford_greater_than_equal(&mut self, a: SpirvId, b: SpirvId) -> SpirvId {
+        let bty = self.type_bool();
+        self.emit_res2(190, bty, a, b)
     }
 
     pub fn select(
@@ -246,14 +322,6 @@ impl SpirvBuilder {
 
     pub fn loop_merge(&mut self, merge_lbl: SpirvId, continue_lbl: SpirvId) {
         self.emit_body(246, &[merge_lbl.0, continue_lbl.0, 0]);
-    }
-
-    /// ワークグループ内制御・メモリバリア（`Scope::Workgroup = 2`, `AcquireRelease | WorkgroupMemory`）です。
-    pub fn control_barrier(&mut self, exec_scope: u32, mem_scope: u32, semantics: u32) {
-        let c_exec = self.const_u32(exec_scope);
-        let c_mem = self.const_u32(mem_scope);
-        let c_sem = self.const_u32(semantics);
-        self.emit_body(224, &[c_exec.0, c_mem.0, c_sem.0]);
     }
 
     pub fn ret(&mut self) {

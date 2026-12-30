@@ -24,6 +24,7 @@ unsafe impl Sync for MappedChunk {}
 
 pub struct VkDeviceHandle {
     pub(crate) _instance: Arc<VkInstanceInner>,
+    pub(crate) physical_device: VkPhysicalDevice,
     pub(crate) device: VkDevice,
     pub(crate) fns: DeviceCore13Fns,
     pub(crate) _ext_fns: DeviceExtFns,
@@ -376,6 +377,7 @@ impl VkDeviceHandle {
             self.timeline,
             ticket,
             commands,
+            self.capabilities.multi_draw_indirect,
         )?;
         Ok(ticket)
     }

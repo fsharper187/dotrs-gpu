@@ -2,6 +2,7 @@ use core::ffi::c_void;
 
 use crate::error::PalResult;
 use crate::types::{PalCommand, PalTimestampStage};
+use crate::vk_cmd_gfx::record_graphics_command;
 use crate::vk_defs::*;
 use crate::vk_fns::DeviceCore13Fns;
 use crate::vk_session::vk_check;
@@ -23,6 +24,7 @@ pub fn record_and_submit(
     timeline: VkSemaphore,
     signal_value: u64,
     commands: &[PalCommand],
+    multi_draw_indirect: bool,
 ) -> PalResult<()> {
     let begin_info = VkCommandBufferBeginInfo {
         sType: VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
@@ -34,7 +36,9 @@ pub fn record_and_submit(
     vk_check(rc, "vkBeginCommandBuffer に失敗しました")?;
 
     for cmd in commands {
-        record_one(fns, cmd_buf, cmd);
+        if !record_graphics_command(fns, cmd_buf, cmd, multi_draw_indirect) {
+            record_one(fns, cmd_buf, cmd);
+        }
     }
 
     let rc = unsafe { (fns.end_command_buffer)(cmd_buf) };
@@ -212,5 +216,6 @@ fn record_one(fns: &DeviceCore13Fns, cmd_buf: VkCommandBuffer, cmd: &PalCommand)
         PalCommand::WriteTimestamp { pool, stage, query } => unsafe {
             (fns.cmd_write_timestamp2)(cmd_buf, timestamp_stage_to_vk(*stage), *pool, *query);
         },
+        _ => {}
     }
 }

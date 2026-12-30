@@ -5,7 +5,8 @@ use dotrs_gpu_pal::{
     PalTimestampStage,
 };
 
-use crate::handle::{BindGroupLayoutId, BufferId, ShaderModuleId};
+use crate::handle::{BindGroupLayoutId, BufferId, SamplerId, ShaderModuleId, TextureViewId};
+use crate::texture::TextureLayout;
 
 /// 利用するバックエンド選択方針です。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -142,10 +143,23 @@ impl ShaderStage {
     pub const COMPUTE: Self = Self(PalShaderStage::COMPUTE);
     pub const ALL: Self = Self(PalShaderStage::ALL);
 
+    /// シェーダステージを結合します。
+    pub const fn union(self, other: Self) -> Self {
+        Self(self.0 | other.0)
+    }
+
+    /// 指定ステージが含まれているかを返します。
+    pub const fn contains(self, other: Self) -> bool {
+        (self.0 & other.0) == other.0
+    }
+
     pub(crate) const fn to_pal(self) -> PalShaderStage {
         PalShaderStage(self.0)
     }
 }
+
+/// 仕様書表記互換エイリアスです。
+pub type ShaderStages = ShaderStage;
 
 /// デスクリプタ種別です。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -203,7 +217,7 @@ pub struct BindGroupLayoutDescriptor<'a> {
     pub entries: &'a [BindGroupLayoutEntry],
 }
 
-/// バインドグループ更新エントリです。
+/// バインドグループ更新エントリです（全ステージ Buffer / Texture / Sampler 対応）。
 #[derive(Clone, Copy, Debug)]
 pub enum BindGroupEntry {
     Buffer {
@@ -212,6 +226,25 @@ pub enum BindGroupEntry {
         buffer: BufferId,
         offset: u64,
         range: u64,
+    },
+    SampledTexture {
+        binding: u32,
+        view: TextureViewId,
+        layout: TextureLayout,
+    },
+    StorageTexture {
+        binding: u32,
+        view: TextureViewId,
+    },
+    Sampler {
+        binding: u32,
+        sampler: SamplerId,
+    },
+    CombinedImageSampler {
+        binding: u32,
+        view: TextureViewId,
+        sampler: SamplerId,
+        layout: TextureLayout,
     },
 }
 
@@ -239,10 +272,17 @@ impl PipelineStage {
     pub const NONE: Self = Self(PalPipelineStage::NONE);
     pub const TOP_OF_PIPE: Self = Self(PalPipelineStage::TOP_OF_PIPE);
     pub const DRAW_INDIRECT: Self = Self(PalPipelineStage::DRAW_INDIRECT);
+    pub const VERTEX_INPUT: Self = Self(PalPipelineStage::VERTEX_INPUT);
+    pub const VERTEX_SHADER: Self = Self(PalPipelineStage::VERTEX_SHADER);
+    pub const FRAGMENT_SHADER: Self = Self(PalPipelineStage::FRAGMENT_SHADER);
+    pub const EARLY_FRAGMENT_TESTS: Self = Self(PalPipelineStage::EARLY_FRAGMENT_TESTS);
+    pub const LATE_FRAGMENT_TESTS: Self = Self(PalPipelineStage::LATE_FRAGMENT_TESTS);
+    pub const COLOR_ATTACHMENT_OUTPUT: Self = Self(PalPipelineStage::COLOR_ATTACHMENT_OUTPUT);
     pub const COMPUTE_SHADER: Self = Self(PalPipelineStage::COMPUTE_SHADER);
     pub const ALL_TRANSFER: Self = Self(PalPipelineStage::ALL_TRANSFER);
     pub const BOTTOM_OF_PIPE: Self = Self(PalPipelineStage::BOTTOM_OF_PIPE);
     pub const HOST: Self = Self(PalPipelineStage::HOST);
+    pub const ALL_GRAPHICS: Self = Self(PalPipelineStage::ALL_GRAPHICS);
     pub const ALL_COMMANDS: Self = Self(PalPipelineStage::ALL_COMMANDS);
 
     pub const fn union(self, other: Self) -> Self {
@@ -261,9 +301,18 @@ pub struct AccessFlags(pub u64);
 impl AccessFlags {
     pub const NONE: Self = Self(PalAccessFlags::NONE);
     pub const INDIRECT_COMMAND_READ: Self = Self(PalAccessFlags::INDIRECT_COMMAND_READ);
+    pub const INDEX_READ: Self = Self(PalAccessFlags::INDEX_READ);
+    pub const VERTEX_ATTRIBUTE_READ: Self = Self(PalAccessFlags::VERTEX_ATTRIBUTE_READ);
     pub const UNIFORM_READ: Self = Self(PalAccessFlags::UNIFORM_READ);
+    pub const INPUT_ATTACHMENT_READ: Self = Self(PalAccessFlags::INPUT_ATTACHMENT_READ);
     pub const SHADER_READ: Self = Self(PalAccessFlags::SHADER_READ);
     pub const SHADER_WRITE: Self = Self(PalAccessFlags::SHADER_WRITE);
+    pub const COLOR_ATTACHMENT_READ: Self = Self(PalAccessFlags::COLOR_ATTACHMENT_READ);
+    pub const COLOR_ATTACHMENT_WRITE: Self = Self(PalAccessFlags::COLOR_ATTACHMENT_WRITE);
+    pub const DEPTH_STENCIL_ATTACHMENT_READ: Self =
+        Self(PalAccessFlags::DEPTH_STENCIL_ATTACHMENT_READ);
+    pub const DEPTH_STENCIL_ATTACHMENT_WRITE: Self =
+        Self(PalAccessFlags::DEPTH_STENCIL_ATTACHMENT_WRITE);
     pub const TRANSFER_READ: Self = Self(PalAccessFlags::TRANSFER_READ);
     pub const TRANSFER_WRITE: Self = Self(PalAccessFlags::TRANSFER_WRITE);
     pub const HOST_READ: Self = Self(PalAccessFlags::HOST_READ);

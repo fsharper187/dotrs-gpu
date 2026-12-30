@@ -129,6 +129,36 @@ impl<T> HandlePool<T> {
         }
     }
 
+    pub(crate) fn get_mut(
+        &mut self,
+        index: u32,
+        generation: u32,
+        device_id: u16,
+    ) -> GpuResult<&mut T> {
+        if device_id != self.device_id || generation == 0 {
+            return Err(GpuError::new(
+                GpuErrorKind::InvalidHandle,
+                "別デバイスまたは無効なハンドルです",
+            ));
+        }
+        let slot = self.slots.get_mut(index as usize).ok_or_else(|| {
+            GpuError::new(GpuErrorKind::InvalidHandle, "ハンドル番号が範囲外です")
+        })?;
+        if slot.generation != generation {
+            return Err(GpuError::new(
+                GpuErrorKind::StaleHandle,
+                "すでに破棄された旧世代ハンドルです",
+            ));
+        }
+        match slot.value.as_mut() {
+            Some(v) => Ok(v),
+            None => Err(GpuError::new(
+                GpuErrorKind::StaleHandle,
+                "すでに破棄されたハンドルです",
+            )),
+        }
+    }
+
     pub(crate) fn mark_used(
         &mut self,
         index: u32,

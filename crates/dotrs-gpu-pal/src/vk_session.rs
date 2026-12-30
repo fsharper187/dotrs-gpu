@@ -47,7 +47,7 @@ fn device_type_to_kind(dt: i32) -> PalAdapterKind {
 pub(crate) struct VkInstanceInner {
     _lib: DynamicLibrary,
     instance: VkInstance,
-    fns: InstanceFns,
+    pub(crate) fns: InstanceFns,
     physical_devices: Vec<VkPhysicalDevice>,
     adapters: Vec<PalAdapterInfo>,
 }
@@ -254,6 +254,12 @@ impl VkInstanceHandle {
                 "Timeline Semaphore または Synchronization2 が非対応です",
             ));
         }
+        if sup_f13.dynamicRendering != VK_TRUE {
+            return Err(PalError::new(
+                PalErrorKind::FeatureNotSupported,
+                "Vulkan 1.3 Dynamic Rendering が非対応です",
+            ));
+        }
 
         let mut req_f13: VkPhysicalDeviceVulkan13Features = unsafe { zeroed() };
         req_f13.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES;
@@ -272,6 +278,8 @@ impl VkInstanceHandle {
             sup_f12.shaderSampledImageArrayNonUniformIndexing;
         req_f12.shaderStorageBufferArrayNonUniformIndexing =
             sup_f12.shaderStorageBufferArrayNonUniformIndexing;
+        req_f12.shaderStorageImageArrayNonUniformIndexing =
+            sup_f12.shaderStorageImageArrayNonUniformIndexing;
         req_f12.descriptorBindingUniformBufferUpdateAfterBind =
             sup_f12.descriptorBindingUniformBufferUpdateAfterBind;
         req_f12.descriptorBindingSampledImageUpdateAfterBind =
@@ -302,9 +310,16 @@ impl VkInstanceHandle {
         req_f2.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2;
         req_f2.pNext = (&mut req_f11 as *mut VkPhysicalDeviceVulkan11Features).cast();
         req_f2.features.dualSrcBlend = sup_f2.features.dualSrcBlend;
+        req_f2.features.independentBlend = sup_f2.features.independentBlend;
         req_f2.features.multiDrawIndirect = sup_f2.features.multiDrawIndirect;
         req_f2.features.samplerAnisotropy = sup_f2.features.samplerAnisotropy;
         req_f2.features.textureCompressionBC = sup_f2.features.textureCompressionBC;
+        req_f2.features.imageCubeArray = sup_f2.features.imageCubeArray;
+        req_f2.features.fragmentStoresAndAtomics = sup_f2.features.fragmentStoresAndAtomics;
+        req_f2.features.vertexPipelineStoresAndAtomics =
+            sup_f2.features.vertexPipelineStoresAndAtomics;
+        req_f2.features.shaderStorageImageExtendedFormats =
+            sup_f2.features.shaderStorageImageExtendedFormats;
         req_f2.features.shaderInt64 = sup_f2.features.shaderInt64;
         req_f2.features.shaderInt16 = sup_f2.features.shaderInt16;
 
@@ -410,6 +425,7 @@ impl VkInstanceHandle {
 
         Ok(VkDeviceHandle {
             _instance: Arc::clone(&self.inner),
+            physical_device: pd,
             device: dev,
             fns,
             _ext_fns: ext_fns,
@@ -596,6 +612,19 @@ fn query_adapter_info(fns: &InstanceFns, idx: usize, pd: VkPhysicalDevice) -> Pa
         synchronization2: f13.synchronization2 == VK_TRUE,
         timeline_semaphore: f12.timelineSemaphore == VK_TRUE,
         dual_source_blend: f2.features.dualSrcBlend == VK_TRUE,
+        dual_source_blending: f2.features.dualSrcBlend == VK_TRUE,
+        independent_blend: f2.features.independentBlend == VK_TRUE,
+        multi_draw_indirect: f2.features.multiDrawIndirect == VK_TRUE,
+        sampler_anisotropy: f2.features.samplerAnisotropy == VK_TRUE,
+        max_sampler_anisotropy: limits.maxSamplerAnisotropy,
+        texture_compression_bc: f2.features.textureCompressionBC == VK_TRUE,
+        image_cube_array: f2.features.imageCubeArray == VK_TRUE,
+        fragment_stores_and_atomics: f2.features.fragmentStoresAndAtomics == VK_TRUE,
+        vertex_pipeline_stores_and_atomics: f2.features.vertexPipelineStoresAndAtomics == VK_TRUE,
+        max_color_attachments: limits.maxColorAttachments,
+        max_image_dimension_2d: limits.maxImageDimension2D,
+        max_image_dimension_3d: limits.maxImageDimension3D,
+        max_image_array_layers: limits.maxImageArrayLayers,
         min_storage_buffer_offset_alignment: limits.minStorageBufferOffsetAlignment.max(1),
         min_uniform_buffer_offset_alignment: limits.minUniformBufferOffsetAlignment.max(1),
         non_coherent_atom_size: limits.nonCoherentAtomSize.max(1),

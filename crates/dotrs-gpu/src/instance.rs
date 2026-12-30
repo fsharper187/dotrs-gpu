@@ -106,7 +106,7 @@ impl Instance {
             api_version_minor: 3,
             api_version_patch: 0,
             driver_name: String::from("MockBackend"),
-            driver_info: String::from("0.1.0"),
+            driver_info: String::from("0.2.0"),
             kind: AdapterKind::Mock,
             capabilities: default_virtual_caps(),
         };
@@ -196,5 +196,18 @@ const fn default_virtual_caps() -> DeviceCapabilities {
         synchronization2: true,
         timeline_semaphore: true,
         dual_source_blend: true,
+        dual_source_blending: true,
+        independent_blend: true,
+        multi_draw_indirect: true,
+        sampler_anisotropy: true,
+        max_sampler_anisotropy: 16.0,
+        texture_compression_bc: true,
+        image_cube_array: true,
+        fragment_stores_and_atomics: true,
+        vertex_pipeline_stores_and_atomics: true,
+        max_color_attachments: 8,
+        max_image_dimension_2d: 16_384,
+        max_image_dimension_3d: 2_048,
+        max_image_array_layers: 2_048,
     }
 }

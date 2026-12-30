@@ -88,6 +88,19 @@ pub struct DeviceCapabilities {
     pub synchronization2: bool,
     pub timeline_semaphore: bool,
     pub dual_source_blend: bool,
+    pub dual_source_blending: bool,
+    pub independent_blend: bool,
+    pub multi_draw_indirect: bool,
+    pub sampler_anisotropy: bool,
+    pub max_sampler_anisotropy: f32,
+    pub texture_compression_bc: bool,
+    pub image_cube_array: bool,
+    pub fragment_stores_and_atomics: bool,
+    pub vertex_pipeline_stores_and_atomics: bool,
+    pub max_color_attachments: u32,
+    pub max_image_dimension_2d: u32,
+    pub max_image_dimension_3d: u32,
+    pub max_image_array_layers: u32,
 }
 
 impl From<PalCapabilities> for DeviceCapabilities {
@@ -114,6 +127,19 @@ impl From<PalCapabilities> for DeviceCapabilities {
             synchronization2: c.synchronization2,
             timeline_semaphore: c.timeline_semaphore,
             dual_source_blend: c.dual_source_blend,
+            dual_source_blending: c.dual_source_blending,
+            independent_blend: c.independent_blend,
+            multi_draw_indirect: c.multi_draw_indirect,
+            sampler_anisotropy: c.sampler_anisotropy,
+            max_sampler_anisotropy: c.max_sampler_anisotropy,
+            texture_compression_bc: c.texture_compression_bc,
+            image_cube_array: c.image_cube_array,
+            fragment_stores_and_atomics: c.fragment_stores_and_atomics,
+            vertex_pipeline_stores_and_atomics: c.vertex_pipeline_stores_and_atomics,
+            max_color_attachments: c.max_color_attachments,
+            max_image_dimension_2d: c.max_image_dimension_2d,
+            max_image_dimension_3d: c.max_image_dimension_3d,
+            max_image_array_layers: c.max_image_array_layers,
         }
     }
 }

@@ -3,6 +3,7 @@ use alloc::vec::Vec;
 
 use crate::error::{GpuError, GpuErrorKind, GpuResult};
 use crate::handle::SubmissionTicket;
+use crate::mock_gfx::{MockImage, MockRenderStats, MockView};
 use crate::types::{BufferDescriptor, BufferUsage};
 use dotrs_gpu_pal::PalCommand;
 
@@ -17,11 +18,14 @@ pub(crate) struct MockBuffer {
 pub(crate) struct MockState {
     next_id: u64,
     next_bda: u64,
-    buffers: Vec<(u64, MockBuffer)>,
+    pub(crate) buffers: Vec<(u64, MockBuffer)>,
     shaders: Vec<u64>,
     queries: Vec<(u64, Vec<u64>)>,
+    pub(crate) images: Vec<(u64, MockImage)>,
+    pub(crate) image_views: Vec<MockView>,
     pub(crate) dispatch_count: u64,
     pub(crate) indirect_dispatch_count: u64,
+    pub(crate) render_stats: MockRenderStats,
     pub(crate) last_ticket: u64,
 }
 
@@ -33,13 +37,21 @@ impl MockState {
             buffers: Vec::new(),
             shaders: Vec::new(),
             queries: Vec::new(),
+            images: Vec::new(),
+            image_views: Vec::new(),
             dispatch_count: 0,
             indirect_dispatch_count: 0,
+            render_stats: MockRenderStats {
+                render_pass_count: 0,
+                draw_count: 0,
+                indirect_draw_count: 0,
+                texture_barrier_count: 0,
+            },
             last_ticket: 0,
         }
     }
 
-    fn alloc_id(&mut self) -> u64 {
+    pub(crate) fn alloc_id(&mut self) -> u64 {
         let id = self.next_id;
         self.next_id = self.next_id.saturating_add(1);
         id
@@ -279,7 +291,9 @@ impl MockState {
                         }
                     }
                 }
-                _ => {}
+                _ => {
+                    let _ = self.apply_gfx_command(cmd)?;
+                }
             }
         }
         self.last_ticket = self.last_ticket.saturating_add(1);

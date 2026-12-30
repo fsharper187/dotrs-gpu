@@ -1,6 +1,8 @@
 use alloc::vec::Vec;
 
-use dotrs_gpu_pal::{PalBindingDesc, PalBufferBindEntry, PalBufferDesc};
+use dotrs_gpu_pal::{PalBindingDesc, PalBufferDesc, PalDescriptorBindEntry};
+
+use crate::allocator::AllocationDomain;
 
 use crate::device::{
     BindGroupRes, BufferRes, Device, DeviceBackend, DeviceState, LayoutRes, PipelineRes,
@@ -61,6 +63,7 @@ impl Device {
                     req_align,
                     type_bits,
                     desc.location,
+                    AllocationDomain::Linear,
                     needs_bda,
                     desc.dedicated,
                     extra_align,
@@ -279,6 +282,7 @@ impl Device {
             )?
             .raw;
         let mut entries = Vec::with_capacity(desc.entries.len());
+        let mut referenced_views = Vec::new();
         for entry in desc.entries {
             match *entry {
                 BindGroupEntry::Buffer {
@@ -300,25 +304,124 @@ impl Device {
                             "バインド範囲がバッファ境界外です",
                         ));
                     }
-                    entries.push(PalBufferBindEntry {
+                    entries.push(PalDescriptorBindEntry::Buffer {
                         binding,
+                        array_element: 0,
                         descriptor_type: descriptor_type.to_pal(),
                         buffer: b.raw,
                         offset,
                         range,
                     });
                 }
+                BindGroupEntry::SampledTexture {
+                    binding,
+                    view,
+                    layout,
+                } => {
+                    let v = state
+                        .texture_views
+                        .get(view.index, view.generation, view.device_id)?;
+                    let tex = state.textures.get(
+                        v.parent_tex.index,
+                        v.parent_tex.generation,
+                        v.parent_tex.device_id,
+                    )?;
+                    if !tex
+                        .desc
+                        .usage
+                        .contains(crate::texture::TextureUsage::TEXTURE_BINDING)
+                    {
+                        return Err(GpuError::new(
+                            GpuErrorKind::InvalidDescriptor,
+                            "SampledTexture には TEXTURE_BINDING 用途が必要です",
+                        ));
+                    }
+                    referenced_views.push(view);
+                    entries.push(PalDescriptorBindEntry::Image {
+                        binding,
+                        array_element: 0,
+                        descriptor_type: dotrs_gpu_pal::PalDescriptorType::SampledImage,
+                        image_view: v.raw_view,
+                        layout: layout.to_pal(),
+                        sampler: 0,
+                    });
+                }
+                BindGroupEntry::StorageTexture { binding, view } => {
+                    let v = state
+                        .texture_views
+                        .get(view.index, view.generation, view.device_id)?;
+                    let tex = state.textures.get(
+                        v.parent_tex.index,
+                        v.parent_tex.generation,
+                        v.parent_tex.device_id,
+                    )?;
+                    if !tex
+                        .desc
+                        .usage
+                        .contains(crate::texture::TextureUsage::STORAGE_BINDING)
+                    {
+                        return Err(GpuError::new(
+                            GpuErrorKind::InvalidDescriptor,
+                            "StorageTexture には STORAGE_BINDING 用途が必要です",
+                        ));
+                    }
+                    referenced_views.push(view);
+                    entries.push(PalDescriptorBindEntry::Image {
+                        binding,
+                        array_element: 0,
+                        descriptor_type: dotrs_gpu_pal::PalDescriptorType::StorageImage,
+                        image_view: v.raw_view,
+                        layout: dotrs_gpu_pal::PalImageLayout::General,
+                        sampler: 0,
+                    });
+                }
+                BindGroupEntry::Sampler { binding, sampler } => {
+                    let s =
+                        state
+                            .samplers
+                            .get(sampler.index, sampler.generation, sampler.device_id)?;
+                    entries.push(PalDescriptorBindEntry::Sampler {
+                        binding,
+                        array_element: 0,
+                        sampler: s.raw,
+                    });
+                }
+                BindGroupEntry::CombinedImageSampler {
+                    binding,
+                    view,
+                    sampler,
+                    layout,
+                } => {
+                    let v = state
+                        .texture_views
+                        .get(view.index, view.generation, view.device_id)?;
+                    let s =
+                        state
+                            .samplers
+                            .get(sampler.index, sampler.generation, sampler.device_id)?;
+                    referenced_views.push(view);
+                    entries.push(PalDescriptorBindEntry::Image {
+                        binding,
+                        array_element: 0,
+                        descriptor_type: dotrs_gpu_pal::PalDescriptorType::CombinedImageSampler,
+                        image_view: v.raw_view,
+                        layout: layout.to_pal(),
+                        sampler: s.raw,
+                    });
+                }
             }
         }
         let (pool_raw, set_raw) = match &state.backend {
             DeviceBackend::Vulkan(pal) => {
-                pal.create_descriptor_pool_and_set(layout_raw, &entries)?
+                pal.create_descriptor_pool_and_set_ex(layout_raw, &entries)?
             }
             _ => (1, 1),
         };
-        let (index, generation) = state
-            .bind_groups
-            .insert(BindGroupRes { pool_raw, set_raw })?;
+        let (index, generation) = state.bind_groups.insert(BindGroupRes {
+            pool_raw,
+            set_raw,
+            referenced_views,
+        })?;
         Ok(BindGroupId::from_parts(index, generation, self.device_id))
     }
 

@@ -4,6 +4,7 @@ use crate::error::PalResult;
 #[cfg(not(any(target_os = "windows", target_os = "linux")))]
 use crate::error::{PalError, PalErrorKind};
 use crate::types::*;
+use crate::types_gfx::*;
 #[cfg(any(target_os = "windows", target_os = "linux"))]
 use crate::vk_device::VkDeviceHandle;
 #[cfg(any(target_os = "windows", target_os = "linux"))]
@@ -96,7 +97,7 @@ impl PalInstance {
 /// OS 非依存の Vulkan 1.3 デバイスラッパーです。
 pub struct PalDevice {
     #[cfg(any(target_os = "windows", target_os = "linux"))]
-    inner: VkDeviceHandle,
+    pub(crate) inner: VkDeviceHandle,
 }
 
 impl PalDevice {
@@ -361,6 +362,27 @@ impl PalDevice {
         #[cfg(any(target_os = "windows", target_os = "linux"))]
         {
             self.inner.create_descriptor_pool_and_set(layout, entries)
+        }
+        #[cfg(not(any(target_os = "windows", target_os = "linux")))]
+        {
+            let _ = (layout, entries);
+            Err(PalError::new(
+                PalErrorKind::UnsupportedPlatform,
+                "非対応プラットフォームです",
+            ))
+        }
+    }
+
+    /// デスクリプタプールとセットを確保・更新し `(pool, set)` を返します（画像・サンプラー対応）。
+    pub fn create_descriptor_pool_and_set_ex(
+        &self,
+        layout: u64,
+        entries: &[PalDescriptorBindEntry],
+    ) -> PalResult<(u64, u64)> {
+        #[cfg(any(target_os = "windows", target_os = "linux"))]
+        {
+            self.inner
+                .create_descriptor_pool_and_set_ex(layout, entries)
         }
         #[cfg(not(any(target_os = "windows", target_os = "linux")))]
         {

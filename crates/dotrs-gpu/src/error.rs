@@ -10,6 +10,7 @@ pub enum GpuErrorKind {
     UnsupportedApiVersion,
     NoSuitableAdapter,
     UnsupportedPlatform,
+    FeatureNotSupported,
     InvalidHandle,
     StaleHandle,
     OutOfBounds,
@@ -69,6 +70,7 @@ impl From<PalError> for GpuError {
             PalErrorKind::DeviceLost => GpuErrorKind::DeviceLost,
             PalErrorKind::OutOfBounds => GpuErrorKind::OutOfBounds,
             PalErrorKind::InvalidInput => GpuErrorKind::InvalidDescriptor,
+            PalErrorKind::FeatureNotSupported => GpuErrorKind::FeatureNotSupported,
             PalErrorKind::UnsupportedPlatform => GpuErrorKind::UnsupportedPlatform,
             PalErrorKind::BackendFailure => GpuErrorKind::BackendError,
         };

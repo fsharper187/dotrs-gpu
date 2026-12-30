@@ -1,6 +1,7 @@
 use dotrs::System::Threading::Mutex;
 
 use crate::error::{PalError, PalErrorKind, PalResult};
+use crate::types_gfx::{PalGraphicsPipelineDesc, PalImageDesc, PalImageViewDesc, PalSamplerDesc};
 
 /// ベアメタル／UEFI 向けの独自 GPU ドライバ VTable です（オブジェクト安全・Rust ABI）。
 ///
@@ -38,6 +39,75 @@ pub trait BareMetalGpuDriver: Send + Sync {
 
     /// 指定チケットの完了を待機します。
     fn wait_ticket(&self, ticket: u64) -> PalResult<()>;
+
+    /// Graphics / Dynamic Rendering をサポートするかを返します（既定 `false`）。
+    fn supports_graphics(&self) -> bool {
+        false
+    }
+
+    /// 画像リソースを作成し不透明ハンドルを返します。
+    fn create_image(&self, _desc: &PalImageDesc) -> PalResult<u64> {
+        Err(PalError::new(
+            PalErrorKind::UnsupportedPlatform,
+            "この BareMetalGpuDriver は Graphics/Image 非対応です",
+        ))
+    }
+
+    /// 画像リソースを破棄します。
+    fn destroy_image(&self, _handle: u64) -> PalResult<()> {
+        Err(PalError::new(
+            PalErrorKind::UnsupportedPlatform,
+            "この BareMetalGpuDriver は Graphics/Image 非対応です",
+        ))
+    }
+
+    /// 画像ビューを作成し不透明ハンドルを返します。
+    fn create_image_view(&self, _desc: &PalImageViewDesc) -> PalResult<u64> {
+        Err(PalError::new(
+            PalErrorKind::UnsupportedPlatform,
+            "この BareMetalGpuDriver は Graphics/Image 非対応です",
+        ))
+    }
+
+    /// 画像ビューを破棄します。
+    fn destroy_image_view(&self, _handle: u64) -> PalResult<()> {
+        Err(PalError::new(
+            PalErrorKind::UnsupportedPlatform,
+            "この BareMetalGpuDriver は Graphics/Image 非対応です",
+        ))
+    }
+
+    /// サンプラーを作成し不透明ハンドルを返します。
+    fn create_sampler(&self, _desc: &PalSamplerDesc) -> PalResult<u64> {
+        Err(PalError::new(
+            PalErrorKind::UnsupportedPlatform,
+            "この BareMetalGpuDriver は Graphics/Sampler 非対応です",
+        ))
+    }
+
+    /// サンプラーを破棄します。
+    fn destroy_sampler(&self, _handle: u64) -> PalResult<()> {
+        Err(PalError::new(
+            PalErrorKind::UnsupportedPlatform,
+            "この BareMetalGpuDriver は Graphics/Sampler 非対応です",
+        ))
+    }
+
+    /// Graphics パイプラインを作成し `(layout, pipeline)` を返します。
+    fn create_graphics_pipeline(&self, _desc: &PalGraphicsPipelineDesc) -> PalResult<(u64, u64)> {
+        Err(PalError::new(
+            PalErrorKind::UnsupportedPlatform,
+            "この BareMetalGpuDriver は Graphics Pipeline 非対応です",
+        ))
+    }
+
+    /// Graphics パイプラインを破棄します。
+    fn destroy_graphics_pipeline(&self, _layout: u64, _pipeline: u64) -> PalResult<()> {
+        Err(PalError::new(
+            PalErrorKind::UnsupportedPlatform,
+            "この BareMetalGpuDriver は Graphics Pipeline 非対応です",
+        ))
+    }
 }
 
 static REGISTERED_DRIVER: Mutex<Option<&'static dyn BareMetalGpuDriver>> = Mutex::new(None);

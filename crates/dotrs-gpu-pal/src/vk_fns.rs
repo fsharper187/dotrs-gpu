@@ -5,6 +5,8 @@ use core::ffi::c_void;
 
 use crate::error::{PalError, PalErrorKind, PalResult};
 use crate::vk_defs::*;
+use crate::vk_fns_gfx::GraphicsCore13Fns;
+use crate::vk_types_graphics::VkFormatProperties;
 
 pub type PfnVoidFunction = Option<unsafe extern "system" fn()>;
 pub type PfnVkGetInstanceProcAddr =
@@ -95,6 +97,8 @@ pub struct InstanceFns {
         unsafe extern "system" fn(VkPhysicalDevice, *mut u32, *mut VkQueueFamilyProperties2),
     pub get_physical_device_memory_properties2:
         unsafe extern "system" fn(VkPhysicalDevice, *mut VkPhysicalDeviceMemoryProperties2),
+    pub get_physical_device_format_properties:
+        unsafe extern "system" fn(VkPhysicalDevice, i32, *mut VkFormatProperties),
     pub create_device: unsafe extern "system" fn(
         VkPhysicalDevice,
         *const VkDeviceCreateInfo,
@@ -147,6 +151,12 @@ impl InstanceFns {
                 inst,
                 b"vkGetPhysicalDeviceMemoryProperties2\0",
                 unsafe extern "system" fn(VkPhysicalDevice, *mut VkPhysicalDeviceMemoryProperties2)
+            ),
+            get_physical_device_format_properties: load_entry_fn!(
+                gipa,
+                inst,
+                b"vkGetPhysicalDeviceFormatProperties\0",
+                unsafe extern "system" fn(VkPhysicalDevice, i32, *mut VkFormatProperties)
             ),
             create_device: load_entry_fn!(
                 gipa,
@@ -341,6 +351,7 @@ pub struct DeviceCore13Fns {
         VkDeviceSize,
         VkFlags,
     ) -> VkResult,
+    pub gfx: GraphicsCore13Fns,
 }
 
 /// 第 4 段階: v0.2/v0.3 以降の拡張関数スロット（Swapchain / RayQuery / MeshShader）です。

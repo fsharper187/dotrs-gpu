@@ -6,8 +6,12 @@ use crate::allocator::AllocatorStats;
 use crate::capabilities::QueueRole;
 use crate::command::{CommandBuffer, RecordedCommand};
 use crate::device::{Device, DeviceBackend, DeviceState};
+use crate::device_submit_gfx::{
+    mark_image_core_used, mark_view_parent_used, mock_stats_of, translate_gfx_command,
+};
 use crate::error::{GpuError, GpuErrorKind, GpuResult};
 use crate::handle::SubmissionTicket;
+use crate::mock_gfx::MockRenderStats;
 
 impl Device {
     /// コマンドバッファを指定キューへ提出し、完了追跡チケットを返します。
@@ -18,7 +22,12 @@ impl Device {
     ) -> GpuResult<SubmissionTicket> {
         let mut state = self.state.lock();
         let mut pal_cmds = Vec::with_capacity(cmd_buf.commands.len());
+        let mut extra_views = Vec::new();
+        let dic_ok = self.capabilities.draw_indirect_count;
         for c in &cmd_buf.commands {
+            if translate_gfx_command(&mut state, c, &mut pal_cmds, &mut extra_views, dic_ok)? {
+                continue;
+            }
             match c {
                 RecordedCommand::BindComputePipeline { pipeline } => {
                     let p = state.pipelines.get(
@@ -190,6 +199,7 @@ impl Device {
                         query: *query,
                     });
                 }
+                _ => {}
             }
         }
 
@@ -212,6 +222,18 @@ impl Device {
             let _ = state
                 .bind_groups
                 .mark_used(bg.index, bg.generation, bg.device_id, ticket);
+            let vids = state
+                .bind_groups
+                .get(bg.index, bg.generation, bg.device_id)
+                .map(|r| r.referenced_views.clone())
+                .unwrap_or_default();
+            for vid in vids {
+                let _ =
+                    state
+                        .texture_views
+                        .mark_used(vid.index, vid.generation, vid.device_id, ticket);
+                mark_view_parent_used(&mut state, vid, ticket);
+            }
         }
         for l in &cmd_buf.referenced_layouts {
             let _ = state
@@ -222,6 +244,27 @@ impl Device {
             let _ = state
                 .pipelines
                 .mark_used(p.index, p.generation, p.device_id, ticket);
+        }
+        for rp in &cmd_buf.referenced_render_pipelines {
+            let _ = state
+                .render_pipelines
+                .mark_used(rp.index, rp.generation, rp.device_id, ticket);
+        }
+        for t in &cmd_buf.referenced_textures {
+            let _ = state
+                .textures
+                .mark_used(t.index, t.generation, t.device_id, ticket);
+            mark_image_core_used(&mut state, *t, ticket);
+        }
+        for v in cmd_buf
+            .referenced_texture_views
+            .iter()
+            .chain(extra_views.iter())
+        {
+            let _ = state
+                .texture_views
+                .mark_used(v.index, v.generation, v.device_id, ticket);
+            mark_view_parent_used(&mut state, *v, ticket);
         }
         for q in &cmd_buf.referenced_queries {
             let _ = state
@@ -270,16 +313,42 @@ impl Device {
             DeviceBackend::Mock(mock) => SubmissionTicket(mock.last_ticket),
             DeviceBackend::BareMetal(_) => SubmissionTicket(state.last_ticket),
         };
+        let render_pipelines = state.render_pipelines.drain_completed(completed);
         let pipelines = state.pipelines.drain_completed(completed);
         let bind_groups = state.bind_groups.drain_completed(completed);
         let layouts = state.layouts.drain_completed(completed);
         let shaders = state.shaders.drain_completed(completed);
+        let samplers = state.samplers.drain_completed(completed);
+        // 厳格順序: 子 TextureView を先に物理破棄してから親 ImageCore の参照カウントを減らす
+        let views = state.texture_views.drain_completed(completed);
+        for v in &views {
+            if let Some(c) = state.image_cores.iter_mut().find(|c| c.uid == v.parent_uid) {
+                c.active_views = c.active_views.saturating_sub(1);
+            }
+        }
+        let textures = state.textures.drain_completed(completed);
+        let mut ready_images = Vec::new();
+        let mut keep_images = Vec::new();
+        let all_images = core::mem::take(&mut state.image_cores);
+        for ic in all_images {
+            if ic.texture_retired && ic.active_views == 0 && ic.last_ticket <= completed {
+                ready_images.push(ic);
+            } else {
+                keep_images.push(ic);
+            }
+        }
+        state.image_cores = keep_images;
         let queries = state.queries.drain_completed(completed);
         let buffers = state.buffers.drain_completed(completed);
-        let count = pipelines.len()
+        let count = render_pipelines.len()
+            + pipelines.len()
             + bind_groups.len()
             + layouts.len()
             + shaders.len()
+            + samplers.len()
+            + views.len()
+            + textures.len()
+            + ready_images.len()
             + queries.len()
             + buffers.len();
 
@@ -288,6 +357,9 @@ impl Device {
         } = &mut *state;
         match backend {
             DeviceBackend::Vulkan(pal) => {
+                for rp in render_pipelines {
+                    pal.destroy_graphics_pipeline(rp.layout_raw, rp.pipeline_raw);
+                }
                 for p in pipelines {
                     pal.destroy_compute_pipeline(p.layout_raw, p.pipeline_raw);
                 }
@@ -299,6 +371,20 @@ impl Device {
                 }
                 for s in shaders {
                     pal.destroy_shader_module(s.raw);
+                }
+                for sp in samplers {
+                    pal.destroy_sampler(sp.raw);
+                }
+                for v in views {
+                    pal.destroy_image_view(v.raw_view);
+                }
+                for ic in ready_images {
+                    pal.destroy_image(ic.raw_image);
+                    if let Some(sub) = ic.alloc
+                        && let Ok(Some(m)) = allocator.free(sub)
+                    {
+                        pal.free_memory(m);
+                    }
                 }
                 for q in queries {
                     pal.destroy_query_pool(q.raw);
@@ -313,8 +399,20 @@ impl Device {
                 }
             }
             DeviceBackend::BareMetal(drv) => {
+                for rp in render_pipelines {
+                    let _ = drv.destroy_graphics_pipeline(rp.layout_raw, rp.pipeline_raw);
+                }
                 for s in shaders {
                     let _ = drv.destroy_shader(s.raw);
+                }
+                for sp in samplers {
+                    let _ = drv.destroy_sampler(sp.raw);
+                }
+                for v in views {
+                    let _ = drv.destroy_image_view(v.raw_view);
+                }
+                for ic in ready_images {
+                    let _ = drv.destroy_image(ic.raw_image);
                 }
                 for b in buffers {
                     let _ = drv.destroy_buffer(b.raw);
@@ -323,6 +421,12 @@ impl Device {
             DeviceBackend::Mock(mock) => {
                 for s in shaders {
                     mock.destroy_shader(s.raw);
+                }
+                for v in views {
+                    mock.destroy_image_view(v.raw_view);
+                }
+                for ic in ready_images {
+                    mock.destroy_image(ic.raw_image);
                 }
                 for q in queries {
                     mock.destroy_query_pool(q.raw);
@@ -349,6 +453,10 @@ impl Device {
             + state.layouts.retired_count()
             + state.bind_groups.retired_count()
             + state.pipelines.retired_count()
+            + state.render_pipelines.retired_count()
+            + state.textures.retired_count()
+            + state.texture_views.retired_count()
+            + state.samplers.retired_count()
             + state.queries.retired_count()
     }
 
@@ -359,5 +467,11 @@ impl Device {
             DeviceBackend::Mock(mock) => Some((mock.dispatch_count, mock.indirect_dispatch_count)),
             _ => None,
         }
+    }
+
+    /// `MockBackend` で記録された Graphics / Texture 統計カウンタを返します。
+    pub fn mock_render_stats(&self) -> Option<MockRenderStats> {
+        let state = self.state.lock();
+        mock_stats_of(&state)
     }
 }

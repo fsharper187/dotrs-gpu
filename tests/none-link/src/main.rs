@@ -6,10 +6,15 @@ extern crate alloc;
 
 use core::hint::black_box;
 use dotrs::System::Numerics::{Matrix4x4, Vector4};
-use dotrs_gpu::spirv::{SpirvBuilder, verify_words};
+use dotrs_gpu::spirv::{
+    BuiltIn, Decoration, ExecutionModel, SpirvBuilder, StorageClass, verify_words,
+};
 use dotrs_gpu::{
-    BackendPreference, BareMetalGpuDriver, BufferDescriptor, BufferUsage, CommandEncoder,
-    DeviceDescriptor, Instance, InstanceDescriptor, MemoryLocation, QueueRole,
+    BackendPreference, BareMetalGpuDriver, BufferDescriptor, BufferTextureCopyRegion, BufferUsage,
+    ColorAttachment, ColorTargetState, CommandEncoder, DeviceDescriptor, FragmentState, Instance,
+    InstanceDescriptor, MemoryLocation, PrimitiveState, QueueRole, RenderArea,
+    RenderPassDescriptor, RenderPipelineDescriptor, SamplerDescriptor, TextureBarrier,
+    TextureDescriptor, TextureFormat, TextureLayout, TextureUsage, VertexState, Viewport,
     try_register_gpu_driver,
 };
 use dotrs_gpu_pal::{PalError, PalErrorKind, PalResult};
@@ -65,6 +70,44 @@ impl BareMetalGpuDriver for DummyDriver {
 
 static DUMMY_DRIVER: DummyDriver = DummyDriver;
 
+fn build_min_vertex_shader() -> Option<alloc::vec::Vec<u32>> {
+    let mut b = SpirvBuilder::new();
+    let void_ty = b.type_void();
+    let v4_ty = b.type_vec4();
+    let p_out_v4 = b.type_pointer(StorageClass::Output, v4_ty);
+    let pos_var = b.global_var(p_out_v4, StorageClass::Output);
+    b.decorate(pos_var, Decoration::BuiltIn, &[BuiltIn::Position as u32]);
+    let fn_ty = b.type_function(void_ty, &[]);
+    let (fid, _) = b.begin_function(void_ty, fn_ty);
+    let c0 = b.const_f32(0.0);
+    let c1 = b.const_f32(1.0);
+    let pos = b.const_composite(v4_ty, &[c0, c0, c0, c1]);
+    b.store(pos_var, pos);
+    b.ret();
+    b.end_function();
+    b.set_entry_point_stage(ExecutionModel::Vertex, "main", fid);
+    b.finish_vertex().ok()
+}
+
+fn build_min_fragment_shader() -> Option<alloc::vec::Vec<u32>> {
+    let mut b = SpirvBuilder::new();
+    let void_ty = b.type_void();
+    let v4_ty = b.type_vec4();
+    let p_out_v4 = b.type_pointer(StorageClass::Output, v4_ty);
+    let col_var = b.global_var(p_out_v4, StorageClass::Output);
+    b.decorate(col_var, Decoration::Location, &[0]);
+    let fn_ty = b.type_function(void_ty, &[]);
+    let (fid, _) = b.begin_function(void_ty, fn_ty);
+    let c0 = b.const_f32(0.0);
+    let c1 = b.const_f32(1.0);
+    let col = b.const_composite(v4_ty, &[c1, c0, c0, c1]);
+    b.store(col_var, col);
+    b.ret();
+    b.end_function();
+    b.set_entry_point_stage(ExecutionModel::Fragment, "main", fid);
+    b.finish_fragment().ok()
+}
+
 fn none_main() -> i32 {
     let mut score = 0usize;
 
@@ -98,7 +141,9 @@ fn none_main() -> i32 {
     ) && let Ok(dev) = inst.try_create_device(&DeviceDescriptor::new())
         && let Ok(buf) = dev.try_create_buffer(&BufferDescriptor::new(
             64,
-            BufferUsage::STORAGE.union(BufferUsage::COPY_DST),
+            BufferUsage::STORAGE
+                .union(BufferUsage::COPY_SRC)
+                .union(BufferUsage::COPY_DST),
             MemoryLocation::CpuToGpu,
         ))
         && dev.try_write_buffer(buf, 0, &[1, 2, 3, 4]).is_ok()
@@ -109,6 +154,80 @@ fn none_main() -> i32 {
             && dev.try_submit(QueueRole::Unified, &cb).is_ok()
         {
             score = score.saturating_add(1);
+        }
+
+        // v0.2 Graphics / Texture / Vertex+Fragment SPIR-V カバレッジ（+soft-float 監査対象）
+        if let (Some(vs_spv), Some(fs_spv)) =
+            (build_min_vertex_shader(), build_min_fragment_shader())
+            && verify_words(&vs_spv).is_ok()
+            && verify_words(&fs_spv).is_ok()
+            && let (Ok(vs), Ok(fs)) = (
+                dev.try_create_shader_module(&vs_spv),
+                dev.try_create_shader_module(&fs_spv),
+            )
+            && let Ok((tex, view)) = dev.try_create_texture_with_view(&TextureDescriptor::new_2d(
+                4,
+                4,
+                TextureFormat::Rgba8Unorm,
+                TextureUsage::COPY_SRC
+                    .union(TextureUsage::COPY_DST)
+                    .union(TextureUsage::RENDER_ATTACHMENT),
+            ))
+            && let Ok(_samp) = dev.try_create_sampler(&SamplerDescriptor::new_nearest())
+            && let Ok(pipe) = dev.try_create_render_pipeline(&RenderPipelineDescriptor {
+                layouts: &[],
+                push_constant_size: 0,
+                vertex: VertexState {
+                    module: vs,
+                    entry_point: "main",
+                    buffers: &[],
+                },
+                fragment: Some(FragmentState {
+                    module: fs,
+                    entry_point: "main",
+                    targets: &[ColorTargetState::replace(TextureFormat::Rgba8Unorm)],
+                }),
+                primitive: PrimitiveState::default(),
+                depth_stencil: None,
+            })
+        {
+            let mut genc = CommandEncoder::new();
+            let _ = genc.try_texture_barrier(&[TextureBarrier::new(
+                tex,
+                TextureLayout::Undefined,
+                TextureLayout::TransferDst,
+            )]);
+            let _ =
+                genc.try_copy_buffer_to_texture(buf, tex, &[BufferTextureCopyRegion::new_2d(4, 4)]);
+            let _ = genc.try_texture_barrier(&[TextureBarrier::new(
+                tex,
+                TextureLayout::TransferDst,
+                TextureLayout::ColorAttachment,
+            )]);
+            let _ = genc.try_begin_render_pass(&RenderPassDescriptor {
+                color_attachments: &[ColorAttachment::clear(view, [1.0, 0.0, 0.0, 1.0])],
+                depth_stencil_attachment: None,
+                render_area: RenderArea::new(4, 4),
+            });
+            let _ = genc.try_set_viewport(Viewport::new(0.0, 0.0, 4.0, 4.0));
+            let _ = genc.try_set_render_pipeline(pipe);
+            let _ = genc.try_draw(3, 1, 0, 0);
+            let _ = genc.try_end_render_pass();
+            let _ = genc.try_texture_barrier(&[TextureBarrier::new(
+                tex,
+                TextureLayout::ColorAttachment,
+                TextureLayout::TransferSrc,
+            )]);
+            let _ =
+                genc.try_copy_texture_to_buffer(tex, buf, &[BufferTextureCopyRegion::new_2d(4, 4)]);
+            if let Ok(gcb) = genc.try_finish()
+                && dev.try_submit(QueueRole::Unified, &gcb).is_ok()
+            {
+                let mut rb = [0u8; 4];
+                if dev.try_read_buffer(buf, 0, &mut rb).is_ok() && rb == [255, 0, 0, 255] {
+                    score = score.saturating_add(1);
+                }
+            }
         }
     }
 
@@ -127,7 +246,7 @@ fn none_main() -> i32 {
         score = score.saturating_add(1);
     }
 
-    if black_box(score) >= 4 { 0 } else { 1 }
+    if black_box(score) >= 6 { 0 } else { 1 }
 }
 
 dotrs::entry!(none_main);

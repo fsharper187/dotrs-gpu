@@ -4,20 +4,12 @@ use crate::error::{PalError, PalErrorKind, PalResult};
 use crate::types::{
     PalBindingDesc, PalBufferBindEntry, PalBufferDesc, PalDescriptorType, PalShaderStage,
 };
+use crate::types_gfx::PalDescriptorBindEntry;
 use crate::vk_defs::*;
 use crate::vk_device::VkDeviceHandle;
+use crate::vk_graphics::{descriptor_type_to_vk, layout_to_vk};
 use crate::vk_session::vk_check;
-
-fn descriptor_type_to_vk(kind: PalDescriptorType) -> i32 {
-    match kind {
-        PalDescriptorType::Sampler => 0,
-        PalDescriptorType::CombinedImageSampler => 1,
-        PalDescriptorType::SampledImage => 2,
-        PalDescriptorType::StorageImage => 3,
-        PalDescriptorType::UniformBuffer => 6,
-        PalDescriptorType::StorageBuffer => 7,
-    }
-}
+use crate::vk_types_graphics::VkDescriptorImageInfo;
 
 impl VkDeviceHandle {
     pub fn create_buffer(&self, desc: PalBufferDesc) -> PalResult<(u64, u64, u64, u32)> {
@@ -370,5 +362,197 @@ impl VkDeviceHandle {
                 (self.fns.destroy_pipeline_layout)(self.device, layout, core::ptr::null());
             }
         }
+    }
+
+    /// バッファ／画像／サンプラー混在のデスクリプタセットを確保・更新します。
+    pub fn create_descriptor_pool_and_set_ex(
+        &self,
+        layout: u64,
+        entries: &[PalDescriptorBindEntry],
+    ) -> PalResult<(u64, u64)> {
+        let mut counts = [0u32; 6];
+        let bump = |arr: &mut [u32; 6], idx: usize| {
+            if let Some(c) = arr.get_mut(idx) {
+                *c = c.saturating_add(1);
+            }
+        };
+        for e in entries {
+            let dt = match e {
+                PalDescriptorBindEntry::Buffer {
+                    descriptor_type, ..
+                }
+                | PalDescriptorBindEntry::Image {
+                    descriptor_type, ..
+                } => *descriptor_type,
+                PalDescriptorBindEntry::Sampler { .. } => PalDescriptorType::Sampler,
+            };
+            match dt {
+                PalDescriptorType::Sampler => bump(&mut counts, 0),
+                PalDescriptorType::CombinedImageSampler => bump(&mut counts, 1),
+                PalDescriptorType::SampledImage => bump(&mut counts, 2),
+                PalDescriptorType::StorageImage => bump(&mut counts, 3),
+                PalDescriptorType::UniformBuffer => bump(&mut counts, 4),
+                PalDescriptorType::StorageBuffer => bump(&mut counts, 5),
+            }
+        }
+        let kinds = [0i32, 1, 2, 3, 6, 7];
+        let mut sizes: Vec<VkDescriptorPoolSize> = Vec::new();
+        for (&kind, &cnt) in kinds.iter().zip(counts.iter()) {
+            if cnt > 0 {
+                sizes.push(VkDescriptorPoolSize {
+                    kind,
+                    descriptorCount: cnt,
+                });
+            }
+        }
+        if sizes.is_empty() {
+            sizes.push(VkDescriptorPoolSize {
+                kind: 7,
+                descriptorCount: 1,
+            });
+        }
+        let pool_info = VkDescriptorPoolCreateInfo {
+            sType: VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO,
+            pNext: core::ptr::null(),
+            flags: VK_DESCRIPTOR_POOL_CREATE_FREE_DESCRIPTOR_SET_BIT,
+            maxSets: 1,
+            poolSizeCount: sizes.len() as u32,
+            pPoolSizes: sizes.as_ptr(),
+        };
+        let mut pool: VkDescriptorPool = 0;
+        let rc = unsafe {
+            (self.fns.create_descriptor_pool)(self.device, &pool_info, core::ptr::null(), &mut pool)
+        };
+        vk_check(rc, "vkCreateDescriptorPool に失敗しました")?;
+
+        let alloc_info = VkDescriptorSetAllocateInfo {
+            sType: VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO,
+            pNext: core::ptr::null(),
+            descriptorPool: pool,
+            descriptorSetCount: 1,
+            pSetLayouts: &layout,
+        };
+        let mut set: VkDescriptorSet = 0;
+        let rc = unsafe { (self.fns.allocate_descriptor_sets)(self.device, &alloc_info, &mut set) };
+        if rc != VK_SUCCESS {
+            unsafe { (self.fns.destroy_descriptor_pool)(self.device, pool, core::ptr::null()) };
+            return Err(PalError::with_code(
+                PalErrorKind::BackendFailure,
+                rc,
+                "vkAllocateDescriptorSets に失敗しました",
+            ));
+        }
+
+        let mut buf_infos: Vec<VkDescriptorBufferInfo> = Vec::with_capacity(entries.len());
+        let mut img_infos: Vec<VkDescriptorImageInfo> = Vec::with_capacity(entries.len());
+        for e in entries {
+            buf_infos.push(match *e {
+                PalDescriptorBindEntry::Buffer {
+                    buffer,
+                    offset,
+                    range,
+                    ..
+                } => VkDescriptorBufferInfo {
+                    buffer,
+                    offset,
+                    range,
+                },
+                _ => VkDescriptorBufferInfo {
+                    buffer: 0,
+                    offset: 0,
+                    range: 0,
+                },
+            });
+            img_infos.push(match *e {
+                PalDescriptorBindEntry::Image {
+                    image_view,
+                    layout,
+                    sampler,
+                    ..
+                } => VkDescriptorImageInfo {
+                    sampler,
+                    imageView: image_view,
+                    imageLayout: layout_to_vk(layout),
+                },
+                PalDescriptorBindEntry::Sampler { sampler, .. } => VkDescriptorImageInfo {
+                    sampler,
+                    imageView: 0,
+                    imageLayout: 0,
+                },
+                _ => VkDescriptorImageInfo {
+                    sampler: 0,
+                    imageView: 0,
+                    imageLayout: 0,
+                },
+            });
+        }
+        let mut writes: Vec<VkWriteDescriptorSet> = Vec::with_capacity(entries.len());
+        for ((e, bi), ii) in entries.iter().zip(buf_infos.iter()).zip(img_infos.iter()) {
+            let w = match *e {
+                PalDescriptorBindEntry::Buffer {
+                    binding,
+                    array_element,
+                    descriptor_type,
+                    ..
+                } => VkWriteDescriptorSet {
+                    sType: VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
+                    pNext: core::ptr::null(),
+                    dstSet: set,
+                    dstBinding: binding,
+                    dstArrayElement: array_element,
+                    descriptorCount: 1,
+                    descriptorType: descriptor_type_to_vk(descriptor_type),
+                    pImageInfo: core::ptr::null(),
+                    pBufferInfo: bi,
+                    pTexelBufferView: core::ptr::null(),
+                },
+                PalDescriptorBindEntry::Image {
+                    binding,
+                    array_element,
+                    descriptor_type,
+                    ..
+                } => VkWriteDescriptorSet {
+                    sType: VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
+                    pNext: core::ptr::null(),
+                    dstSet: set,
+                    dstBinding: binding,
+                    dstArrayElement: array_element,
+                    descriptorCount: 1,
+                    descriptorType: descriptor_type_to_vk(descriptor_type),
+                    pImageInfo: (ii as *const VkDescriptorImageInfo).cast(),
+                    pBufferInfo: core::ptr::null(),
+                    pTexelBufferView: core::ptr::null(),
+                },
+                PalDescriptorBindEntry::Sampler {
+                    binding,
+                    array_element,
+                    ..
+                } => VkWriteDescriptorSet {
+                    sType: VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
+                    pNext: core::ptr::null(),
+                    dstSet: set,
+                    dstBinding: binding,
+                    dstArrayElement: array_element,
+                    descriptorCount: 1,
+                    descriptorType: descriptor_type_to_vk(PalDescriptorType::Sampler),
+                    pImageInfo: (ii as *const VkDescriptorImageInfo).cast(),
+                    pBufferInfo: core::ptr::null(),
+                    pTexelBufferView: core::ptr::null(),
+                },
+            };
+            writes.push(w);
+        }
+        if !writes.is_empty() {
+            unsafe {
+                (self.fns.update_descriptor_sets)(
+                    self.device,
+                    writes.len() as u32,
+                    writes.as_ptr(),
+                    0,
+                    core::ptr::null(),
+                );
+            }
+        }
+        Ok((pool, set))
     }
 }

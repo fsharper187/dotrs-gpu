@@ -12,6 +12,7 @@ pub enum PalErrorKind {
     DeviceLost,
     OutOfBounds,
     InvalidInput,
+    FeatureNotSupported,
     BackendFailure,
     UnsupportedPlatform,
 }

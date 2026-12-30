@@ -1,13 +1,17 @@
+use alloc::vec::Vec;
 use dotrs::System::Threading::Mutex;
 use dotrs_gpu_pal::{BareMetalGpuDriver, PalDevice, PalMemoryType};
 
 use crate::allocator::{
-    DEFAULT_CHUNK_SIZE_BYTES, PoolChunk, SUBALLOC_THRESHOLD_BYTES, SubAllocation, TwoPathAllocator,
+    AllocationDomain, DEFAULT_CHUNK_SIZE_BYTES, PoolChunk, SUBALLOC_THRESHOLD_BYTES, SubAllocation,
+    TwoPathAllocator,
 };
 use crate::capabilities::{AdapterInfo, DeviceCapabilities, QueueRole};
 use crate::error::{GpuError, GpuErrorKind, GpuResult};
-use crate::handle::HandlePool;
+use crate::handle::{HandlePool, SubmissionTicket, TextureId, TextureViewId};
 use crate::mock::MockState;
+use crate::render_types::TextureFormat;
+use crate::texture::{TextureDescriptor, TextureLayout};
 use crate::types::{BufferUsage, MemoryLocation};
 
 pub(crate) struct BufferRes {
@@ -28,12 +32,50 @@ pub(crate) struct LayoutRes {
 pub(crate) struct BindGroupRes {
     pub(crate) pool_raw: u64,
     pub(crate) set_raw: u64,
+    pub(crate) referenced_views: Vec<TextureViewId>,
 }
 
 pub(crate) struct PipelineRes {
     pub(crate) layout_raw: u64,
     pub(crate) pipeline_raw: u64,
     pub(crate) push_constant_size: u32,
+}
+
+pub(crate) struct RenderPipelineRes {
+    pub(crate) layout_raw: u64,
+    pub(crate) pipeline_raw: u64,
+    pub(crate) push_constant_size: u32,
+}
+
+/// 親 `Texture` と子 `TextureView` の寿命を厳密順序で守る物理 Image コアです。
+pub(crate) struct ImageCore {
+    pub(crate) uid: u64,
+    pub(crate) raw_image: u64,
+    pub(crate) alloc: Option<SubAllocation>,
+    pub(crate) active_views: u32,
+    pub(crate) texture_retired: bool,
+    pub(crate) last_ticket: SubmissionTicket,
+}
+
+pub(crate) struct TextureRes {
+    pub(crate) uid: u64,
+    pub(crate) desc: TextureDescriptor,
+    pub(crate) subresource_layouts: Vec<TextureLayout>,
+}
+
+pub(crate) struct TextureViewRes {
+    pub(crate) raw_view: u64,
+    pub(crate) parent_uid: u64,
+    pub(crate) parent_tex: TextureId,
+    pub(crate) resolved_format: TextureFormat,
+    pub(crate) base_mip: u32,
+    pub(crate) base_layer: u32,
+    pub(crate) mip_width: u32,
+    pub(crate) mip_height: u32,
+}
+
+pub(crate) struct SamplerRes {
+    pub(crate) raw: u64,
 }
 
 pub(crate) struct QueryPoolRes {
@@ -55,11 +97,17 @@ pub(crate) struct DeviceState {
     pub(crate) layouts: HandlePool<LayoutRes>,
     pub(crate) bind_groups: HandlePool<BindGroupRes>,
     pub(crate) pipelines: HandlePool<PipelineRes>,
+    pub(crate) render_pipelines: HandlePool<RenderPipelineRes>,
+    pub(crate) textures: HandlePool<TextureRes>,
+    pub(crate) texture_views: HandlePool<TextureViewRes>,
+    pub(crate) samplers: HandlePool<SamplerRes>,
+    pub(crate) image_cores: Vec<ImageCore>,
+    pub(crate) next_image_uid: u64,
     pub(crate) queries: HandlePool<QueryPoolRes>,
     pub(crate) last_ticket: u64,
 }
 
-/// 論理 GPU デバイスです（世代付きハンドル・遅延破棄・2 経路サブアロケータ内蔵）。
+/// 論理 GPU デバイスです（世代付きハンドル・親子遅延破棄・2 経路 2 ドメイン分離サブアロケータ内蔵）。
 pub struct Device {
     pub(crate) device_id: u16,
     pub(crate) adapter_info: AdapterInfo,
@@ -95,6 +143,12 @@ impl Device {
                 layouts: HandlePool::new(device_id),
                 bind_groups: HandlePool::new(device_id),
                 pipelines: HandlePool::new(device_id),
+                render_pipelines: HandlePool::new(device_id),
+                textures: HandlePool::new(device_id),
+                texture_views: HandlePool::new(device_id),
+                samplers: HandlePool::new(device_id),
+                image_cores: Vec::new(),
+                next_image_uid: 1,
                 queries: HandlePool::new(device_id),
                 last_ticket: 0,
             }),
@@ -200,7 +254,6 @@ impl Device {
         if let Some(fb) = fallback {
             return Ok(fb);
         }
-        // Coherent 非搭載環境向けの最終フォールバック
         for mt in types {
             if mt.index >= 32 || ((type_bits >> mt.index) & 1) == 0 {
                 continue;
@@ -221,39 +274,46 @@ impl Device {
         ))
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn alloc_vulkan_backing(
         pal: &PalDevice,
-        allocator: &mut crate::allocator::TwoPathAllocator,
+        allocator: &mut TwoPathAllocator,
         req_size: u64,
         req_align: u64,
         type_bits: u32,
         location: MemoryLocation,
+        domain: AllocationDomain,
         needs_bda: bool,
         dedicated: bool,
         extra_align: u64,
     ) -> GpuResult<SubAllocation> {
+        let eff_bda = match domain {
+            AllocationDomain::Linear => needs_bda,
+            AllocationDomain::Optimal => false,
+        };
         let (mem_idx, map_host, coherent) =
             Self::choose_memory_type(pal.memory_types(), type_bits, location)?;
         let align = req_align.max(extra_align).max(1);
         let use_dedicated = dedicated || req_size > SUBALLOC_THRESHOLD_BYTES;
         if use_dedicated {
-            let chunk = pal.allocate_memory(req_size, mem_idx, needs_bda, map_host, coherent)?;
+            let chunk = pal.allocate_memory(req_size, mem_idx, eff_bda, map_host, coherent)?;
             return Ok(allocator.register_dedicated(chunk.handle, chunk.size, chunk.mapped));
         }
-        if let Some(sub) = allocator.try_suballoc(mem_idx, needs_bda, req_size, align) {
+        if let Some(sub) = allocator.try_suballoc(mem_idx, domain, eff_bda, req_size, align) {
             return Ok(sub);
         }
         let chunk_size = DEFAULT_CHUNK_SIZE_BYTES.max(req_size.saturating_add(align));
-        let chunk = pal.allocate_memory(chunk_size, mem_idx, needs_bda, map_host, coherent)?;
+        let chunk = pal.allocate_memory(chunk_size, mem_idx, eff_bda, map_host, coherent)?;
         allocator.register_chunk(PoolChunk::new(
             chunk.handle,
             chunk.size,
             mem_idx,
-            needs_bda,
+            domain,
+            eff_bda,
             chunk.mapped,
         ));
         allocator
-            .try_suballoc(mem_idx, needs_bda, req_size, align)
+            .try_suballoc(mem_idx, domain, eff_bda, req_size, align)
             .ok_or_else(|| {
                 GpuError::new(
                     GpuErrorKind::OutOfMemory,
@@ -269,16 +329,24 @@ impl Drop for Device {
         if let DeviceBackend::Vulkan(pal) = &state.backend {
             let _ = pal.wait_idle();
         }
+        let render_pipelines = state.render_pipelines.drain_all();
         let pipelines = state.pipelines.drain_all();
         let bind_groups = state.bind_groups.drain_all();
         let layouts = state.layouts.drain_all();
         let shaders = state.shaders.drain_all();
+        let samplers = state.samplers.drain_all();
+        let views = state.texture_views.drain_all();
+        let _textures = state.textures.drain_all();
+        let image_cores = core::mem::take(&mut state.image_cores);
         let queries = state.queries.drain_all();
         let buffers = state.buffers.drain_all();
         let memories = state.allocator.drain_all_memories();
 
         match &mut state.backend {
             DeviceBackend::Vulkan(pal) => {
+                for rp in render_pipelines {
+                    pal.destroy_graphics_pipeline(rp.layout_raw, rp.pipeline_raw);
+                }
                 for p in pipelines {
                     pal.destroy_compute_pipeline(p.layout_raw, p.pipeline_raw);
                 }
@@ -291,6 +359,15 @@ impl Drop for Device {
                 for s in shaders {
                     pal.destroy_shader_module(s.raw);
                 }
+                for sp in samplers {
+                    pal.destroy_sampler(sp.raw);
+                }
+                for v in views {
+                    pal.destroy_image_view(v.raw_view);
+                }
+                for ic in image_cores {
+                    pal.destroy_image(ic.raw_image);
+                }
                 for q in queries {
                     pal.destroy_query_pool(q.raw);
                 }
@@ -302,8 +379,20 @@ impl Drop for Device {
                 }
             }
             DeviceBackend::BareMetal(drv) => {
+                for rp in render_pipelines {
+                    let _ = drv.destroy_graphics_pipeline(rp.layout_raw, rp.pipeline_raw);
+                }
                 for s in shaders {
                     let _ = drv.destroy_shader(s.raw);
+                }
+                for sp in samplers {
+                    let _ = drv.destroy_sampler(sp.raw);
+                }
+                for v in views {
+                    let _ = drv.destroy_image_view(v.raw_view);
+                }
+                for ic in image_cores {
+                    let _ = drv.destroy_image(ic.raw_image);
                 }
                 for b in buffers {
                     let _ = drv.destroy_buffer(b.raw);
@@ -312,6 +401,12 @@ impl Drop for Device {
             DeviceBackend::Mock(mock) => {
                 for s in shaders {
                     mock.destroy_shader(s.raw);
+                }
+                for v in views {
+                    mock.destroy_image_view(v.raw_view);
+                }
+                for ic in image_cores {
+                    mock.destroy_image(ic.raw_image);
                 }
                 for q in queries {
                     mock.destroy_query_pool(q.raw);

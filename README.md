@@ -1,4 +1,4 @@
-# dotrs-gpu (v0.1.0)
+# dotrs-gpu (v0.2.0)
 
 `dotrs` を基盤とする、外部 `crates.io` 依存ゼロ・`#![no_std] + alloc`・Vulkan 1.3 動的ロード隔離型の汎用 GPGPU ＆ 2D/3D 描画基盤ライブラリです。
 
@@ -13,8 +13,12 @@
   - `QueueRole`（`Unified` / `AsyncCompute` / `DedicatedTransfer`）マルチキュー＆単一キュー自動縮退
   - 2 経路サブアロケータ（16 MiB チャンクフリーリスト＋隣接結合 coalescing ／ 4 MiB 超大口専用確保）＋ `GpuAddress(u64)`
   - GPU タイムスタンプ計測 `QueryPool`（ナノ秒変換・`timestamp_valid_bits` 折り返し対応）
-  - `dispatch_indirect`、Bindless `BindingFlags`、HDR / Reverse-Z / Dual-Source Blending / MRT 記述子型、`SurfaceHandle` 整数記述子
-- **Pure Safe Rust 製 SPIR-V 検証ローダ＆型付き最小 `SpirvBuilder`**：外部コンパイラ不要で Vulkan 1.3 / Mesa NIR 厳格準拠の Compute シェーダ（Section 2.4 順序・`OpEntryPoint` インターフェース列挙・ローカル変数先頭集約）を生成し、構造検証（`verify_words`）を通過させてから投入します。
+  - `dispatch_indirect` / `draw_indirect` / `draw_indexed_indirect_count`、Bindless `BindingFlags`、HDR / Reverse-Z / Dual-Source Blending / MRT 記述子型、`SurfaceHandle` 整数記述子
+- **v0.2.0 Offscreen Graphics ＆ Texture / CV 連携基盤（ウィンドウ非依存・ヘッドレス完結）**：
+  - `TextureDimension`（`D2` / `D2Array` / `Cube` / `D3`）・`Sampler`・LDR/sRGB/CV/HDR/Depth-Stencil/BC1〜BC7 フォーマット体系
+  - `(memory_type_index, AllocationDomain)` 2 ドメイン分離サブアロケータ（`Linear` Buffer / `Optimal` Image の分離・BDA 誤付与遮断）と親子参照カウント連動遅延破棄
+  - Vulkan 1.3 Dynamic Rendering（MRT 最大 8 枚・Early-Z 2 パス・Dual-Source Blending・Reverse-Z）と行ストライド付き部分矩形転送・明示 `TextureLayout` バリア
+- **Pure Safe Rust 製 SPIR-V 検証ローダ＆型付き最小 `SpirvBuilder`（5 モジュール分割）**：外部コンパイラ不要で Vulkan 1.3 / Mesa NIR 厳格準拠の Compute / Vertex / Fragment / Image シェーダ（Section 2.4 順序・`OpEntryPoint` インターフェース列挙・Fragment `OriginUpperLeft` ＆ 整数入力 `Flat` 自動装飾・ローカル変数先頭集約）を生成し、構造検証（`verify_words`）を通過させてから投入します。
 - **`MockBackend` ＆ `BareMetalGpuDriver` VTable**：GPU 非搭載環境・UEFI・ベアメタルでも全 API の検証および独自ドライバ差し込みが可能です。
 
 ## ワークスペース構成と全 5 ターゲット対応
@@ -22,10 +26,10 @@
 | パス | `unsafe` / OS 分岐 | 役割 |
 | :--- | :--- | :--- |
 | `crates/dotrs-gpu-pal` | 唯一許容 | Vulkan 1.3 動的ロード、3 段階＋拡張関数テーブル、境界検査付きマップメモリ、`BareMetalGpuDriver` VTable |
-| `crates/dotrs-gpu` | `#![forbid(unsafe_code)]` | 世代付きハンドル、遅延破棄、2 経路サブアロケータ、SPIR-V 検証ローダ＆ビルダ、Safe Compute API、`MockBackend` |
+| `crates/dotrs-gpu` | `#![forbid(unsafe_code)]` | 世代付きハンドル、親子遅延破棄、2 経路 2 ドメイン分離サブアロケータ、SPIR-V 検証ローダ＆5 分割ビルダ、Safe Compute / Offscreen Graphics / Texture API、`MockBackend` |
 | `tests/link-probe` | `#![forbid(unsafe_code)]` | Windows PE / Linux ELF 非リンク監査用 `cdylib` プローブ |
-| `tests/none-link` | `#![forbid(unsafe_code)]` | `x86_64-unknown-uefi` / `x86_64-unknown-none` 静的リンク・`+soft-float` 監査バイナリ |
-| `tests/suite` | `#![forbid(unsafe_code)]` | 256 並列 GPU SHA-256、Indirect 引数生成＋1,024 頂点 `Matrix4x4` 変換、縮退・異常系・安全性検証 |
+| `tests/none-link` | `#![forbid(unsafe_code)]` | `x86_64-unknown-uefi` / `x86_64-unknown-none` 静的リンク・`+soft-float` 監査バイナリ（Compute + Graphics 網羅） |
+| `tests/suite` | `#![forbid(unsafe_code)]` | 256 並列 GPU SHA-256、Indirect 引数生成＋1,024 頂点変換、Early-Z/Glyph Atlas/Dual-Source、MRT/Reverse-Z/IndirectCount、D2Array/Mip/Storage CV、親子遅延回収・縮退・異常系・Mock 検証 |
 | `tests/runner` | `#![forbid(unsafe_code)]` | `setup-gpu` 冪等セットアップ ＆ 全 5 フェーズ検証・静的機械品質監査ランナー |
 
 | ターゲット | バックエンド | 検証内容 |

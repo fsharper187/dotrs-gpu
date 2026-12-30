@@ -1,6 +1,11 @@
 use alloc::string::String;
 use alloc::vec::Vec;
 
+use crate::types_gfx::{
+    PalBufferImageCopy, PalImageBarrier, PalImageCopy, PalImageLayout, PalIndexType, PalRect2D,
+    PalRenderPassDesc, PalViewport,
+};
+
 /// 物理 GPU アダプタ種別です。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum PalAdapterKind {
@@ -69,10 +74,17 @@ impl PalPipelineStage {
     pub const NONE: u64 = 0;
     pub const TOP_OF_PIPE: u64 = 1u64 << 0;
     pub const DRAW_INDIRECT: u64 = 1u64 << 1;
+    pub const VERTEX_INPUT: u64 = 1u64 << 2;
+    pub const VERTEX_SHADER: u64 = 1u64 << 3;
+    pub const FRAGMENT_SHADER: u64 = 1u64 << 7;
+    pub const EARLY_FRAGMENT_TESTS: u64 = 1u64 << 8;
+    pub const LATE_FRAGMENT_TESTS: u64 = 1u64 << 9;
+    pub const COLOR_ATTACHMENT_OUTPUT: u64 = 1u64 << 10;
     pub const COMPUTE_SHADER: u64 = 1u64 << 11;
     pub const ALL_TRANSFER: u64 = 1u64 << 12;
     pub const BOTTOM_OF_PIPE: u64 = 1u64 << 13;
     pub const HOST: u64 = 1u64 << 14;
+    pub const ALL_GRAPHICS: u64 = 1u64 << 15;
     pub const ALL_COMMANDS: u64 = 1u64 << 16;
 }
 
@@ -83,9 +95,16 @@ pub struct PalAccessFlags(pub u64);
 impl PalAccessFlags {
     pub const NONE: u64 = 0;
     pub const INDIRECT_COMMAND_READ: u64 = 1u64 << 0;
+    pub const INDEX_READ: u64 = 1u64 << 1;
+    pub const VERTEX_ATTRIBUTE_READ: u64 = 1u64 << 2;
     pub const UNIFORM_READ: u64 = 1u64 << 3;
+    pub const INPUT_ATTACHMENT_READ: u64 = 1u64 << 4;
     pub const SHADER_READ: u64 = 1u64 << 5;
     pub const SHADER_WRITE: u64 = 1u64 << 6;
+    pub const COLOR_ATTACHMENT_READ: u64 = 1u64 << 7;
+    pub const COLOR_ATTACHMENT_WRITE: u64 = 1u64 << 8;
+    pub const DEPTH_STENCIL_ATTACHMENT_READ: u64 = 1u64 << 9;
+    pub const DEPTH_STENCIL_ATTACHMENT_WRITE: u64 = 1u64 << 10;
     pub const TRANSFER_READ: u64 = 1u64 << 11;
     pub const TRANSFER_WRITE: u64 = 1u64 << 12;
     pub const HOST_READ: u64 = 1u64 << 13;
@@ -128,6 +147,19 @@ pub struct PalCapabilities {
     pub synchronization2: bool,
     pub timeline_semaphore: bool,
     pub dual_source_blend: bool,
+    pub dual_source_blending: bool,
+    pub independent_blend: bool,
+    pub multi_draw_indirect: bool,
+    pub sampler_anisotropy: bool,
+    pub max_sampler_anisotropy: f32,
+    pub texture_compression_bc: bool,
+    pub image_cube_array: bool,
+    pub fragment_stores_and_atomics: bool,
+    pub vertex_pipeline_stores_and_atomics: bool,
+    pub max_color_attachments: u32,
+    pub max_image_dimension_2d: u32,
+    pub max_image_dimension_3d: u32,
+    pub max_image_array_layers: u32,
     pub min_storage_buffer_offset_alignment: u64,
     pub min_uniform_buffer_offset_alignment: u64,
     pub non_coherent_atom_size: u64,
@@ -159,6 +191,19 @@ impl Default for PalCapabilities {
             synchronization2: false,
             timeline_semaphore: false,
             dual_source_blend: false,
+            dual_source_blending: false,
+            independent_blend: false,
+            multi_draw_indirect: false,
+            sampler_anisotropy: false,
+            max_sampler_anisotropy: 1.0,
+            texture_compression_bc: false,
+            image_cube_array: false,
+            fragment_stores_and_atomics: false,
+            vertex_pipeline_stores_and_atomics: false,
+            max_color_attachments: 4,
+            max_image_dimension_2d: 4_096,
+            max_image_dimension_3d: 256,
+            max_image_array_layers: 256,
             min_storage_buffer_offset_alignment: 256,
             min_uniform_buffer_offset_alignment: 256,
             non_coherent_atom_size: 256,
@@ -313,5 +358,90 @@ pub enum PalCommand {
         pool: u64,
         stage: PalTimestampStage,
         query: u32,
+    },
+    ImageBarriers(Vec<PalImageBarrier>),
+    CopyBufferToImage {
+        src_buffer: u64,
+        dst_image: u64,
+        dst_layout: PalImageLayout,
+        regions: Vec<PalBufferImageCopy>,
+    },
+    CopyImageToBuffer {
+        src_image: u64,
+        src_layout: PalImageLayout,
+        dst_buffer: u64,
+        regions: Vec<PalBufferImageCopy>,
+    },
+    CopyImageToImage {
+        src_image: u64,
+        src_layout: PalImageLayout,
+        dst_image: u64,
+        dst_layout: PalImageLayout,
+        regions: Vec<PalImageCopy>,
+    },
+    BeginRendering(PalRenderPassDesc),
+    EndRendering,
+    BindGraphicsPipeline {
+        pipeline: u64,
+    },
+    BindGraphicsDescriptorSet {
+        layout: u64,
+        set_index: u32,
+        descriptor_set: u64,
+    },
+    SetViewport(PalViewport),
+    SetScissor(PalRect2D),
+    SetBlendConstants([u32; 4]),
+    SetStencilReference(u32),
+    BindVertexBuffer {
+        slot: u32,
+        buffer: u64,
+        offset: u64,
+    },
+    BindIndexBuffer {
+        buffer: u64,
+        offset: u64,
+        index_type: PalIndexType,
+    },
+    Draw {
+        vertex_count: u32,
+        instance_count: u32,
+        first_vertex: u32,
+        first_instance: u32,
+    },
+    DrawIndexed {
+        index_count: u32,
+        instance_count: u32,
+        first_index: u32,
+        vertex_offset: i32,
+        first_instance: u32,
+    },
+    DrawIndirect {
+        buffer: u64,
+        offset: u64,
+        draw_count: u32,
+        stride: u32,
+    },
+    DrawIndexedIndirect {
+        buffer: u64,
+        offset: u64,
+        draw_count: u32,
+        stride: u32,
+    },
+    DrawIndirectCount {
+        buffer: u64,
+        offset: u64,
+        count_buffer: u64,
+        count_offset: u64,
+        max_draw_count: u32,
+        stride: u32,
+    },
+    DrawIndexedIndirectCount {
+        buffer: u64,
+        offset: u64,
+        count_buffer: u64,
+        count_offset: u64,
+        max_draw_count: u32,
+        stride: u32,
     },
 }

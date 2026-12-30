@@ -1,60 +1,12 @@
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use crate::error::GpuResult;
+use crate::error::{GpuError, GpuErrorKind, GpuResult};
 use crate::spirv::verify::verify_words;
-
-/// SPIR-V ID 値型です。
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub struct SpirvId(pub u32);
-
-/// SPIR-V Capability 列挙値です。
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-#[repr(u32)]
-pub enum Capability {
-    Shader = 1,
-    Int64 = 11,
-    Int16 = 22,
-    VariablePointersStorageBuffer = 4441,
-}
-
-/// SPIR-V StorageClass 列挙値です。
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-#[repr(u32)]
-pub enum StorageClass {
-    UniformConstant = 0,
-    Input = 1,
-    Uniform = 2,
-    Output = 3,
-    Workgroup = 4,
-    Private = 6,
-    Function = 7,
-    PushConstant = 9,
-    StorageBuffer = 12,
-}
-
-/// SPIR-V BuiltIn 列挙値です。
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-#[repr(u32)]
-pub enum BuiltIn {
-    WorkgroupId = 26,
-    LocalInvocationId = 27,
-    GlobalInvocationId = 28,
-}
-
-/// SPIR-V Decoration 列挙値です。
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-#[repr(u32)]
-pub enum Decoration {
-    Block = 2,
-    ColMajor = 5,
-    ArrayStride = 6,
-    MatrixStride = 7,
-    BuiltIn = 11,
-    DescriptorSet = 34,
-    Binding = 33,
-    Offset = 35,
-}
+use crate::spirv::{
+    BuiltIn, Capability, Decoration, Dim, ExecutionMode, ExecutionModel, ImageFormat, SpirvId,
+    StorageClass,
+};
 
 /// 関数定義の内部保持構造体（ローカル変数の先頭ブロック自動集約対応）です。
 pub(crate) struct BuiltFunction {
@@ -72,18 +24,25 @@ pub struct SpirvBuilder {
     pub(crate) decorations: Vec<u32>,
     pub(crate) globals: Vec<u32>,
     pub(crate) interface_vars: Vec<u32>,
+    pub(crate) input_int_vars: Vec<SpirvId>,
+    pub(crate) decorated_flat_vars: Vec<SpirvId>,
+    pub(crate) has_frag_depth_output: bool,
     pub(crate) functions: Vec<BuiltFunction>,
     pub(crate) active_fn: Option<BuiltFunction>,
+    pub(crate) entry_model: ExecutionModel,
     pub(crate) entry_name: String,
     pub(crate) entry_id: Option<SpirvId>,
     pub(crate) local_size: [u32; 3],
-    // 重複禁止型・定数キャッシュ
+    // 型・定数重複排除キャッシュ
     void_ty: Option<SpirvId>,
     bool_ty: Option<SpirvId>,
     int_tys: Vec<(u32, u32, SpirvId)>,
     float_tys: Vec<(u32, SpirvId)>,
     vec_tys: Vec<(SpirvId, u32, SpirvId)>,
     mat_tys: Vec<(SpirvId, u32, SpirvId)>,
+    img_tys: Vec<((SpirvId, u32, u32, u32, u32, u32, u32), SpirvId)>,
+    sampler_ty: Option<SpirvId>,
+    sampled_img_tys: Vec<(SpirvId, SpirvId)>,
     ptr_tys: Vec<(StorageClass, SpirvId, SpirvId)>,
     fn_tys: Vec<(SpirvId, Vec<SpirvId>, SpirvId)>,
     const_u32: Vec<(u32, SpirvId)>,
@@ -121,7 +80,7 @@ impl Default for SpirvBuilder {
 }
 
 impl SpirvBuilder {
-    /// 空の SPIR-V Compute シェーダビルダを生成します（`Capability::Shader` 自動登録）。
+    /// 空の SPIR-V シェーダビルダを生成します（`Capability::Shader` 自動登録）。
     pub fn new() -> Self {
         let mut b = Self {
             next_id: 1,
@@ -130,8 +89,12 @@ impl SpirvBuilder {
             decorations: Vec::new(),
             globals: Vec::new(),
             interface_vars: Vec::new(),
+            input_int_vars: Vec::new(),
+            decorated_flat_vars: Vec::new(),
+            has_frag_depth_output: false,
             functions: Vec::new(),
             active_fn: None,
+            entry_model: ExecutionModel::GLCompute,
             entry_name: String::from("main"),
             entry_id: None,
             local_size: [1, 1, 1],
@@ -141,6 +104,9 @@ impl SpirvBuilder {
             float_tys: Vec::new(),
             vec_tys: Vec::new(),
             mat_tys: Vec::new(),
+            img_tys: Vec::new(),
+            sampler_ty: None,
+            sampled_img_tys: Vec::new(),
             ptr_tys: Vec::new(),
             fn_tys: Vec::new(),
             const_u32: Vec::new(),
@@ -166,11 +132,19 @@ impl SpirvBuilder {
         }
     }
 
-    /// エントリポイント名と `LocalSize` を設定します。
+    /// Compute エントリポイント名と `LocalSize` を設定します（v0.1 互換）。
     pub fn set_entry_point(&mut self, name: &str, func: SpirvId, local_size: [u32; 3]) {
+        self.entry_model = ExecutionModel::GLCompute;
         self.entry_name = String::from(name);
         self.entry_id = Some(func);
         self.local_size = local_size;
+    }
+
+    /// 任意のシェーダステージ（Vertex / Fragment / GLCompute）エントリポイントを設定します。
+    pub fn set_entry_point_stage(&mut self, model: ExecutionModel, name: &str, func: SpirvId) {
+        self.entry_model = model;
+        self.entry_name = String::from(name);
+        self.entry_id = Some(func);
     }
 
     /// デバッグ名（`OpName`）を付与します。
@@ -189,6 +163,14 @@ impl SpirvBuilder {
 
     /// `OpDecorate` を追加します。
     pub fn decorate(&mut self, target: SpirvId, decoration: Decoration, args: &[u32]) {
+        if decoration == Decoration::Flat && !self.decorated_flat_vars.contains(&target) {
+            self.decorated_flat_vars.push(target);
+        }
+        if decoration == Decoration::BuiltIn
+            && args.first().copied() == Some(BuiltIn::FragDepth as u32)
+        {
+            self.has_frag_depth_output = true;
+        }
         let mut ops = alloc::vec![target.0, decoration as u32];
         ops.extend_from_slice(args);
         push_inst(&mut self.decorations, 71, &ops);
@@ -284,14 +266,49 @@ impl SpirvBuilder {
         id
     }
 
+    pub fn type_vec2(&mut self) -> SpirvId {
+        let f = self.type_f32();
+        self.type_vector(f, 2)
+    }
+
+    pub fn type_vec3(&mut self) -> SpirvId {
+        let f = self.type_f32();
+        self.type_vector(f, 3)
+    }
+
     pub fn type_vec4(&mut self) -> SpirvId {
         let f = self.type_f32();
         self.type_vector(f, 4)
     }
 
+    pub fn type_uvec2(&mut self) -> SpirvId {
+        let u = self.type_u32();
+        self.type_vector(u, 2)
+    }
+
     pub fn type_uvec3(&mut self) -> SpirvId {
         let u = self.type_u32();
         self.type_vector(u, 3)
+    }
+
+    pub fn type_uvec4(&mut self) -> SpirvId {
+        let u = self.type_u32();
+        self.type_vector(u, 4)
+    }
+
+    pub fn type_ivec2(&mut self) -> SpirvId {
+        let i = self.type_i32();
+        self.type_vector(i, 2)
+    }
+
+    pub fn type_ivec3(&mut self) -> SpirvId {
+        let i = self.type_i32();
+        self.type_vector(i, 3)
+    }
+
+    pub fn type_ivec4(&mut self) -> SpirvId {
+        let i = self.type_i32();
+        self.type_vector(i, 4)
     }
 
     pub fn type_matrix(&mut self, col_vec: SpirvId, col_count: u32) -> SpirvId {
@@ -309,6 +326,95 @@ impl SpirvBuilder {
     pub fn type_mat4(&mut self) -> SpirvId {
         let v4 = self.type_vec4();
         self.type_matrix(v4, 4)
+    }
+
+    /// 画像型（`OpTypeImage`）を一意登録します。
+    #[allow(clippy::too_many_arguments)]
+    pub fn type_image(
+        &mut self,
+        sampled_ty: SpirvId,
+        dim: Dim,
+        depth: u32,
+        arrayed: u32,
+        ms: u32,
+        sampled: u32,
+        format: ImageFormat,
+    ) -> SpirvId {
+        let key = (
+            sampled_ty,
+            dim as u32,
+            depth,
+            arrayed,
+            ms,
+            sampled,
+            format as u32,
+        );
+        for &(k, id) in &self.img_tys {
+            if k == key {
+                return id;
+            }
+        }
+        if dim == Dim::Cube && arrayed != 0 {
+            self.capability(Capability::SampledCubeArray);
+        }
+        if sampled == 2
+            && matches!(
+                format,
+                ImageFormat::Rg32f
+                    | ImageFormat::Rg16f
+                    | ImageFormat::R11fG11fB10f
+                    | ImageFormat::R16f
+                    | ImageFormat::Rgba16
+                    | ImageFormat::Rg16
+                    | ImageFormat::Rg8
+                    | ImageFormat::R16
+                    | ImageFormat::R8
+                    | ImageFormat::Rg32ui
+            )
+        {
+            self.capability(Capability::StorageImageExtendedFormats);
+        }
+        let id = self.alloc_id();
+        push_inst(
+            &mut self.globals,
+            25,
+            &[
+                id.0,
+                sampled_ty.0,
+                dim as u32,
+                depth,
+                arrayed,
+                ms,
+                sampled,
+                format as u32,
+            ],
+        );
+        self.img_tys.push((key, id));
+        id
+    }
+
+    /// サンプラー型（`OpTypeSampler`）を一意登録します。
+    pub fn type_sampler(&mut self) -> SpirvId {
+        if let Some(id) = self.sampler_ty {
+            return id;
+        }
+        let id = self.alloc_id();
+        push_inst(&mut self.globals, 26, &[id.0]);
+        self.sampler_ty = Some(id);
+        id
+    }
+
+    /// 結合サンプル画像型（`OpTypeSampledImage`）を一意登録します。
+    pub fn type_sampled_image(&mut self, image_ty: SpirvId) -> SpirvId {
+        for &(it, id) in &self.sampled_img_tys {
+            if it == image_ty {
+                return id;
+            }
+        }
+        let id = self.alloc_id();
+        push_inst(&mut self.globals, 27, &[id.0, image_ty.0]);
+        self.sampled_img_tys.push((image_ty, id));
+        id
     }
 
     pub fn type_array(&mut self, elem: SpirvId, len_const: SpirvId) -> SpirvId {
@@ -362,6 +468,16 @@ impl SpirvBuilder {
         push_inst(&mut self.globals, 33, &ops);
         self.fn_tys.push((ret, params.to_vec(), id));
         id
+    }
+
+    fn is_integer_or_int_vec(&self, ty: SpirvId) -> bool {
+        if self.int_tys.iter().any(|&(_, _, id)| id == ty) {
+            return true;
+        }
+        if let Some(&(elem, _, _)) = self.vec_tys.iter().find(|&&(_, _, id)| id == ty) {
+            return self.int_tys.iter().any(|&(_, _, id)| id == elem);
+        }
+        false
     }
 
     pub fn const_bool(&mut self, val: bool) -> SpirvId {
@@ -438,11 +554,17 @@ impl SpirvBuilder {
         id
     }
 
-    /// グローバル変数（StorageBuffer / PushConstant / Workgroup / Input 等）を宣言します。
+    /// グローバル変数（StorageBuffer / PushConstant / Workgroup / Input / Output / UniformConstant）を宣言します。
     pub fn global_var(&mut self, ptr_ty: SpirvId, storage: StorageClass) -> SpirvId {
         let id = self.alloc_id();
         push_inst(&mut self.globals, 59, &[ptr_ty.0, id.0, storage as u32]);
         self.interface_vars.push(id.0);
+        if storage == StorageClass::Input
+            && let Some(&(_, pointee, _)) = self.ptr_tys.iter().find(|&&(_, _, p)| p == ptr_ty)
+            && self.is_integer_or_int_vec(pointee)
+        {
+            self.input_int_vars.push(id);
+        }
         id
     }
 
@@ -484,51 +606,71 @@ impl SpirvBuilder {
         }
     }
 
-    /// SPIR-V Section 2.4 順序で組み立て、構造検証を通過したワード列を返します。
-    pub fn finish_compute(self) -> GpuResult<Vec<u32>> {
+    /// ステージ指定を反映して SPIR-V を組み立て・検証します。
+    pub fn finish(mut self) -> GpuResult<Vec<u32>> {
         let entry_id = self.entry_id.ok_or_else(|| {
-            crate::error::GpuError::new(
-                crate::error::GpuErrorKind::InvalidSpirv,
+            GpuError::new(
+                GpuErrorKind::InvalidSpirv,
                 "エントリポイントが設定されていません",
             )
         })?;
+        // Fragment 入力が整数型なら VUID-StandaloneSpirv-Flat-04744 準拠で Flat を自動付与する。
+        if self.entry_model == ExecutionModel::Fragment {
+            let pending: Vec<SpirvId> = self.input_int_vars.clone();
+            for var in pending {
+                if !self.decorated_flat_vars.contains(&var) {
+                    push_inst(&mut self.decorations, 71, &[var.0, Decoration::Flat as u32]);
+                    self.decorated_flat_vars.push(var);
+                }
+            }
+        }
         let mut words = Vec::with_capacity(256);
-        // 1. Header (SPIR-V 1.5)
         words.push(crate::spirv::verify::SPIRV_MAGIC);
         words.push(0x0001_0500);
         words.push(0);
         words.push(self.next_id);
         words.push(0);
-        // 2. OpCapability
         for cap in &self.capabilities {
             push_inst(&mut words, 17, &[*cap]);
         }
-        // 3. OpMemoryModel(Logical, GLSL450)
         push_inst(&mut words, 14, &[0, 1]);
-        // 4. OpEntryPoint(GLCompute) + 全関連グローバル OpVariable ID
-        let mut ep_ops = alloc::vec![5, entry_id.0];
+        let mut ep_ops = alloc::vec![self.entry_model as u32, entry_id.0];
         ep_ops.extend(encode_spirv_string(&self.entry_name));
         ep_ops.extend_from_slice(&self.interface_vars);
         push_inst(&mut words, 15, &ep_ops);
-        // 5. OpExecutionMode(LocalSize)
-        push_inst(
-            &mut words,
-            16,
-            &[
-                entry_id.0,
-                17,
-                self.local_size.first().copied().unwrap_or(1),
-                self.local_size.get(1).copied().unwrap_or(1),
-                self.local_size.get(2).copied().unwrap_or(1),
-            ],
-        );
-        // 6. OpName / OpMemberName
+        match self.entry_model {
+            ExecutionModel::GLCompute => {
+                push_inst(
+                    &mut words,
+                    16,
+                    &[
+                        entry_id.0,
+                        ExecutionMode::LocalSize as u32,
+                        self.local_size.first().copied().unwrap_or(1),
+                        self.local_size.get(1).copied().unwrap_or(1),
+                        self.local_size.get(2).copied().unwrap_or(1),
+                    ],
+                );
+            }
+            ExecutionModel::Fragment => {
+                push_inst(
+                    &mut words,
+                    16,
+                    &[entry_id.0, ExecutionMode::OriginUpperLeft as u32],
+                );
+                if self.has_frag_depth_output {
+                    push_inst(
+                        &mut words,
+                        16,
+                        &[entry_id.0, ExecutionMode::DepthReplacing as u32],
+                    );
+                }
+            }
+            ExecutionModel::Vertex => {}
+        }
         words.extend_from_slice(&self.names);
-        // 7. OpDecorate / OpMemberDecorate
         words.extend_from_slice(&self.decorations);
-        // 8. Types / Constants / Global Variables
         words.extend_from_slice(&self.globals);
-        // 9. Functions (locals hoisted to start of first block)
         for f in &self.functions {
             words.extend_from_slice(&f.header);
             words.extend_from_slice(&f.first_label);
@@ -537,5 +679,23 @@ impl SpirvBuilder {
         }
         let _ = verify_words(&words)?;
         Ok(words)
+    }
+
+    /// Compute シェーダとして組み立て・検証します（v0.1 互換）。
+    pub fn finish_compute(mut self) -> GpuResult<Vec<u32>> {
+        self.entry_model = ExecutionModel::GLCompute;
+        self.finish()
+    }
+
+    /// Vertex シェーダとして組み立て・検証します。
+    pub fn finish_vertex(mut self) -> GpuResult<Vec<u32>> {
+        self.entry_model = ExecutionModel::Vertex;
+        self.finish()
+    }
+
+    /// Fragment シェーダとして組み立て・検証します（`OriginUpperLeft` ＆ 整数入力 `Flat` 自動付与）。
+    pub fn finish_fragment(mut self) -> GpuResult<Vec<u32>> {
+        self.entry_model = ExecutionModel::Fragment;
+        self.finish()
     }
 }

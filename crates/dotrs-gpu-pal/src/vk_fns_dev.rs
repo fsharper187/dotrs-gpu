@@ -6,6 +6,7 @@ use core::ffi::c_void;
 use crate::error::{PalError, PalErrorKind, PalResult};
 use crate::vk_defs::*;
 use crate::vk_fns::{DeviceCore13Fns, DeviceExtFns, PfnVkGetDeviceProcAddr};
+use crate::vk_fns_gfx::GraphicsCore13Fns;
 
 macro_rules! load_dev_fn {
     ($gdpa:expr, $dev:expr, $name:literal, $ty:ty) => {{
@@ -474,6 +475,7 @@ impl DeviceCore13Fns {
                     VkFlags,
                 ) -> VkResult
             ),
+            gfx: GraphicsCore13Fns::load(gdpa, dev)?,
         })
     }
 }

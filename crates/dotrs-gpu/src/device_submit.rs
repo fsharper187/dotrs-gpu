@@ -5,7 +5,7 @@ use dotrs_gpu_pal::{PalBufferBarrier, PalCommand, PalMemoryBarrier};
 use crate::allocator::AllocatorStats;
 use crate::capabilities::QueueRole;
 use crate::command::{CommandBuffer, RecordedCommand};
-use crate::device::{Device, DeviceBackend, DeviceState};
+use crate::device::{Device, DeviceBackend, DeviceResourceStats, DeviceState};
 use crate::device_submit_gfx::translate_gfx_command;
 use crate::error::{GpuError, GpuErrorKind, GpuResult};
 use crate::handle::{SubmissionTicket, TextureViewId};
@@ -51,6 +51,46 @@ pub(crate) fn translate_command_buffer(
                     layout: p.layout_raw,
                     set_index: *set_index,
                     descriptor_set: bg.set_raw,
+                });
+            }
+            RecordedCommand::BindComputeBindless {
+                pipeline_layout_owner,
+                set_index,
+                table,
+            } => {
+                let p = state.pipelines.get(
+                    pipeline_layout_owner.index,
+                    pipeline_layout_owner.generation,
+                    pipeline_layout_owner.device_id,
+                )?;
+                let bt =
+                    state
+                        .bindless_tables
+                        .get(table.index, table.generation, table.device_id)?;
+                pal_cmds.push(PalCommand::BindDescriptorSet {
+                    layout: p.layout_raw,
+                    set_index: *set_index,
+                    descriptor_set: bt.set_raw,
+                });
+            }
+            RecordedCommand::BindRenderBindless {
+                pipeline_layout_owner,
+                set_index,
+                table,
+            } => {
+                let p = state.render_pipelines.get(
+                    pipeline_layout_owner.index,
+                    pipeline_layout_owner.generation,
+                    pipeline_layout_owner.device_id,
+                )?;
+                let bt =
+                    state
+                        .bindless_tables
+                        .get(table.index, table.generation, table.device_id)?;
+                pal_cmds.push(PalCommand::BindGraphicsDescriptorSet {
+                    layout: p.layout_raw,
+                    set_index: *set_index,
+                    descriptor_set: bt.set_raw,
                 });
             }
             RecordedCommand::PushConstants {
@@ -219,64 +259,7 @@ impl Device {
             }
         };
         state.last_ticket = ticket.0;
-        for b in &cmd_buf.referenced_buffers {
-            let _ = state
-                .buffers
-                .mark_used(b.index, b.generation, b.device_id, ticket);
-        }
-        for bg in &cmd_buf.referenced_bind_groups {
-            let _ = state
-                .bind_groups
-                .mark_used(bg.index, bg.generation, bg.device_id, ticket);
-            let vids = state
-                .bind_groups
-                .get(bg.index, bg.generation, bg.device_id)
-                .map(|r| r.referenced_views.clone())
-                .unwrap_or_default();
-            for vid in vids {
-                let _ =
-                    state
-                        .texture_views
-                        .mark_used(vid.index, vid.generation, vid.device_id, ticket);
-                mark_view_parent_used(&mut state, vid, ticket);
-            }
-        }
-        for l in &cmd_buf.referenced_layouts {
-            let _ = state
-                .layouts
-                .mark_used(l.index, l.generation, l.device_id, ticket);
-        }
-        for p in &cmd_buf.referenced_pipelines {
-            let _ = state
-                .pipelines
-                .mark_used(p.index, p.generation, p.device_id, ticket);
-        }
-        for rp in &cmd_buf.referenced_render_pipelines {
-            let _ = state
-                .render_pipelines
-                .mark_used(rp.index, rp.generation, rp.device_id, ticket);
-        }
-        for t in &cmd_buf.referenced_textures {
-            let _ = state
-                .textures
-                .mark_used(t.index, t.generation, t.device_id, ticket);
-            mark_image_core_used(&mut state, *t, ticket);
-        }
-        for v in cmd_buf
-            .referenced_texture_views
-            .iter()
-            .chain(extra_views.iter())
-        {
-            let _ = state
-                .texture_views
-                .mark_used(v.index, v.generation, v.device_id, ticket);
-            mark_view_parent_used(&mut state, *v, ticket);
-        }
-        for q in &cmd_buf.referenced_queries {
-            let _ = state
-                .queries
-                .mark_used(q.index, q.generation, q.device_id, ticket);
-        }
+        mark_cb_resources_used(&mut state, cmd_buf, &extra_views, ticket);
         Ok(ticket)
     }
 
@@ -321,6 +304,8 @@ impl Device {
         };
         let render_pipelines = state.render_pipelines.drain_completed(completed);
         let pipelines = state.pipelines.drain_completed(completed);
+        let pipeline_caches = state.pipeline_caches.drain_completed(completed);
+        let bindless_tables = state.bindless_tables.drain_completed(completed);
         let bind_groups = state.bind_groups.drain_completed(completed);
         let layouts = state.layouts.drain_completed(completed);
         let shaders = state.shaders.drain_completed(completed);
@@ -363,6 +348,8 @@ impl Device {
         state.retired_swapchains = keep_swapchains;
         let count = render_pipelines.len()
             + pipelines.len()
+            + pipeline_caches.len()
+            + bindless_tables.len()
             + bind_groups.len()
             + layouts.len()
             + shaders.len()
@@ -392,6 +379,12 @@ impl Device {
                 }
                 for p in pipelines {
                     pal.destroy_compute_pipeline(p.layout_raw, p.pipeline_raw);
+                }
+                for pc in pipeline_caches {
+                    pal.destroy_pipeline_cache(pc.raw);
+                }
+                for bt in bindless_tables {
+                    pal.destroy_descriptor_pool(bt.pool_raw);
                 }
                 for bg in bind_groups {
                     pal.destroy_descriptor_pool(bg.pool_raw);
@@ -457,6 +450,9 @@ impl Device {
                 }
             }
             DeviceBackend::Mock(mock) => {
+                for pc in pipeline_caches {
+                    mock.destroy_pipeline_cache(pc.raw);
+                }
                 for s in shaders {
                     mock.destroy_shader(s.raw);
                 }
@@ -494,13 +490,64 @@ impl Device {
             + state.shaders.retired_count()
             + state.layouts.retired_count()
             + state.bind_groups.retired_count()
+            + state.bindless_tables.retired_count()
             + state.pipelines.retired_count()
             + state.render_pipelines.retired_count()
+            + state.pipeline_caches.retired_count()
             + state.textures.retired_count()
             + state.texture_views.retired_count()
             + state.samplers.retired_count()
             + state.queries.retired_count()
             + state.retired_swapchains.len()
+    }
+
+    /// 現在のデバイス診断テレメトリスナップショットを返します。
+    pub fn try_resource_stats(&self) -> GpuResult<DeviceResourceStats> {
+        let state = self.state.lock();
+        let completed_ticket = match &state.backend {
+            DeviceBackend::Vulkan(pal) => SubmissionTicket(pal.completed_ticket()?),
+            DeviceBackend::Mock(mock) => SubmissionTicket(mock.last_ticket),
+            DeviceBackend::BareMetal(_) => SubmissionTicket(state.last_ticket),
+        };
+        let alloc_stats = state.allocator.stats();
+        let dedicated_bytes = state.allocator.dedicated_bytes();
+        let chunk_bytes = alloc_stats
+            .total_allocated_bytes
+            .saturating_sub(dedicated_bytes);
+        let pending = state.buffers.retired_count()
+            + state.shaders.retired_count()
+            + state.layouts.retired_count()
+            + state.bind_groups.retired_count()
+            + state.bindless_tables.retired_count()
+            + state.pipelines.retired_count()
+            + state.render_pipelines.retired_count()
+            + state.pipeline_caches.retired_count()
+            + state.textures.retired_count()
+            + state.texture_views.retired_count()
+            + state.samplers.retired_count()
+            + state.queries.retired_count()
+            + state.retired_swapchains.len();
+        Ok(DeviceResourceStats {
+            live_buffers: state.buffers.live_count(),
+            live_textures: state.textures.live_count(),
+            live_texture_views: state.texture_views.live_count(),
+            live_samplers: state.samplers.live_count(),
+            live_bind_groups: state.bind_groups.live_count(),
+            live_bindless_tables: state.bindless_tables.live_count(),
+            live_pipelines: state
+                .pipelines
+                .live_count()
+                .saturating_add(state.render_pipelines.live_count()),
+            live_pipeline_caches: state.pipeline_caches.live_count(),
+            live_swapchains: state.swapchains.live_count(),
+            allocated_chunk_bytes: chunk_bytes,
+            used_suballocated_bytes: alloc_stats.used_bytes.saturating_sub(dedicated_bytes),
+            dedicated_allocation_bytes: dedicated_bytes,
+            staging_pool_bytes: state.staging_pool.total_bytes(),
+            pending_deferred_destroys: pending,
+            completed_ticket,
+            last_submitted_ticket: SubmissionTicket(state.last_ticket),
+        })
     }
 
     /// `MockBackend` で記録された直接／間接ディスパッチ回数を返します。
@@ -516,6 +563,91 @@ impl Device {
     pub fn mock_render_stats(&self) -> Option<MockRenderStats> {
         let state = self.state.lock();
         mock_stats_of(&state)
+    }
+}
+
+pub(crate) fn mark_cb_resources_used(
+    state: &mut DeviceState,
+    cmd_buf: &CommandBuffer,
+    extra_views: &[TextureViewId],
+    ticket: SubmissionTicket,
+) {
+    for b in &cmd_buf.referenced_buffers {
+        let _ = state
+            .buffers
+            .mark_used(b.index, b.generation, b.device_id, ticket);
+    }
+    for bg in &cmd_buf.referenced_bind_groups {
+        let _ = state
+            .bind_groups
+            .mark_used(bg.index, bg.generation, bg.device_id, ticket);
+        let vids = state
+            .bind_groups
+            .get(bg.index, bg.generation, bg.device_id)
+            .map(|r| r.referenced_views.clone())
+            .unwrap_or_default();
+        for vid in vids {
+            let _ = state
+                .texture_views
+                .mark_used(vid.index, vid.generation, vid.device_id, ticket);
+            mark_view_parent_used(state, vid, ticket);
+        }
+    }
+    for tid in &cmd_buf.referenced_bindless_tables {
+        let refs = if let Ok(bt) =
+            state
+                .bindless_tables
+                .get_mut(tid.index, tid.generation, tid.device_id)
+        {
+            if ticket > bt.last_submitted_ticket {
+                bt.last_submitted_ticket = ticket;
+            }
+            bt.all_live_refs()
+        } else {
+            Vec::new()
+        };
+        let _ = state
+            .bindless_tables
+            .mark_used(tid.index, tid.generation, tid.device_id, ticket);
+        for r in refs {
+            crate::bindless::propagate_slot_ref_ticket(state, r, ticket);
+        }
+    }
+    for l in &cmd_buf.referenced_layouts {
+        let _ = state
+            .layouts
+            .mark_used(l.index, l.generation, l.device_id, ticket);
+    }
+    for p in &cmd_buf.referenced_pipelines {
+        let _ = state
+            .pipelines
+            .mark_used(p.index, p.generation, p.device_id, ticket);
+    }
+    for rp in &cmd_buf.referenced_render_pipelines {
+        let _ = state
+            .render_pipelines
+            .mark_used(rp.index, rp.generation, rp.device_id, ticket);
+    }
+    for t in &cmd_buf.referenced_textures {
+        let _ = state
+            .textures
+            .mark_used(t.index, t.generation, t.device_id, ticket);
+        mark_image_core_used(state, *t, ticket);
+    }
+    for v in cmd_buf
+        .referenced_texture_views
+        .iter()
+        .chain(extra_views.iter())
+    {
+        let _ = state
+            .texture_views
+            .mark_used(v.index, v.generation, v.device_id, ticket);
+        mark_view_parent_used(state, *v, ticket);
+    }
+    for q in &cmd_buf.referenced_queries {
+        let _ = state
+            .queries
+            .mark_used(q.index, q.generation, q.device_id, ticket);
     }
 }
 

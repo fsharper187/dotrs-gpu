@@ -140,6 +140,7 @@ pub fn run_texture_array_mip_storage_cv(dev: &Device) -> Result<String, String> 
             push_constant_size: 0,
             shader: cs_arr,
             entry_point: "main",
+            cache: None,
         })
         .map_err(|e| format!("pipe_arr: {e}"))?;
 
@@ -263,6 +264,7 @@ pub fn run_texture_array_mip_storage_cv(dev: &Device) -> Result<String, String> 
             push_constant_size: 0,
             shader: cs_gen,
             entry_point: "main",
+            cache: None,
         })
         .map_err(|e| format!("pipe_gen: {e}"))?;
 
@@ -322,6 +324,7 @@ pub fn run_texture_array_mip_storage_cv(dev: &Device) -> Result<String, String> 
             push_constant_size: 0,
             shader: cs_sad,
             entry_point: "main",
+            cache: None,
         })
         .map_err(|e| format!("pipe_sad: {e}"))?;
     let rpipe = dev
@@ -340,6 +343,7 @@ pub fn run_texture_array_mip_storage_cv(dev: &Device) -> Result<String, String> 
             }),
             primitive: PrimitiveState::default(),
             depth_stencil: None,
+            cache: None,
         })
         .map_err(|e| format!("rpipe: {e}"))?;
 

@@ -1,17 +1,21 @@
+use alloc::sync::Arc;
 use alloc::vec;
 use alloc::vec::Vec;
+use dotrs::System::Threading::Mutex;
 
 use crate::error::{GpuError, GpuErrorKind, GpuResult};
 use crate::handle::SubmissionTicket;
 use crate::mock_gfx::{MockImage, MockRenderStats, MockView};
+use crate::mock_v1::MockPipelineCache;
 use crate::types::{BufferDescriptor, BufferUsage};
 use dotrs_gpu_pal::PalCommand;
 
 pub(crate) struct MockBuffer {
     pub(crate) size: u64,
     pub(crate) _usage: BufferUsage,
-    pub(crate) data: Vec<u8>,
+    pub(crate) data: Arc<Mutex<Vec<u8>>>,
     pub(crate) bda: u64,
+    pub(crate) shared_token: Option<u64>,
 }
 
 /// 実 GPU なしでハンドル・転送・コマンド状態・ディスパッチを検証する軽量モックです。
@@ -23,6 +27,8 @@ pub(crate) struct MockState {
     queries: Vec<(u64, Vec<u64>)>,
     pub(crate) images: Vec<(u64, MockImage)>,
     pub(crate) image_views: Vec<MockView>,
+    pub(crate) pipeline_caches: Vec<MockPipelineCache>,
+    pub(crate) shared_ext_mem: Vec<(u64, Arc<Mutex<Vec<u8>>>)>,
     pub(crate) dispatch_count: u64,
     pub(crate) indirect_dispatch_count: u64,
     pub(crate) render_stats: MockRenderStats,
@@ -39,6 +45,8 @@ impl MockState {
             queries: Vec::new(),
             images: Vec::new(),
             image_views: Vec::new(),
+            pipeline_caches: Vec::new(),
+            shared_ext_mem: Vec::new(),
             dispatch_count: 0,
             indirect_dispatch_count: 0,
             render_stats: MockRenderStats {
@@ -77,8 +85,9 @@ impl MockState {
             MockBuffer {
                 size: desc.size,
                 _usage: desc.usage,
-                data: vec![0u8; len],
+                data: Arc::new(Mutex::new(vec![0u8; len])),
                 bda,
+                shared_token: None,
             },
         ));
         Ok((id, bda))
@@ -107,7 +116,8 @@ impl MockState {
         let end = start
             .checked_add(data.len())
             .ok_or_else(|| GpuError::new(GpuErrorKind::OutOfBounds, "書き込み長が溢れました"))?;
-        let target = buf.data.get_mut(start..end).ok_or_else(|| {
+        let mut locked = buf.data.lock();
+        let target = locked.get_mut(start..end).ok_or_else(|| {
             GpuError::new(
                 GpuErrorKind::OutOfBounds,
                 "モックバッファ書き込みが境界外です",
@@ -130,7 +140,8 @@ impl MockState {
         let end = start
             .checked_add(out.len())
             .ok_or_else(|| GpuError::new(GpuErrorKind::OutOfBounds, "読み取り長が溢れました"))?;
-        let src = buf.data.get(start..end).ok_or_else(|| {
+        let locked = buf.data.lock();
+        let src = locked.get(start..end).ok_or_else(|| {
             GpuError::new(
                 GpuErrorKind::OutOfBounds,
                 "モックバッファ読み取りが境界外です",
@@ -250,7 +261,8 @@ impl MockState {
                     let end = start.checked_add(len_usize).ok_or_else(|| {
                         GpuError::new(GpuErrorKind::OutOfBounds, "fill 範囲が溢れました")
                     })?;
-                    let target = buf.data.get_mut(start..end).ok_or_else(|| {
+                    let mut locked = buf.data.lock();
+                    let target = locked.get_mut(start..end).ok_or_else(|| {
                         GpuError::new(GpuErrorKind::OutOfBounds, "fill 範囲が境界外です")
                     })?;
                     let pattern = value.to_le_bytes();

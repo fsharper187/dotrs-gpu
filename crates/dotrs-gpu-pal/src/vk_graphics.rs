@@ -203,6 +203,7 @@ impl VkDeviceHandle {
             ),
             PalImageDimension::D3 => (VK_IMAGE_TYPE_3D, 0, desc.depth.max(1), 1),
         };
+        let concurrent = desc.concurrent_sharing && self.unique_queue_families.len() > 1;
         let info = VkImageCreateInfo {
             sType: VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,
             pNext: core::ptr::null(),
@@ -219,9 +220,17 @@ impl VkDeviceHandle {
             samples: 1,
             tiling: VK_IMAGE_TILING_OPTIMAL,
             usage: desc.usage.0,
-            sharingMode: 0,
-            queueFamilyIndexCount: 0,
-            pQueueFamilyIndices: core::ptr::null(),
+            sharingMode: if concurrent { 1 } else { 0 },
+            queueFamilyIndexCount: if concurrent {
+                self.unique_queue_families.len() as u32
+            } else {
+                0
+            },
+            pQueueFamilyIndices: if concurrent {
+                self.unique_queue_families.as_ptr()
+            } else {
+                core::ptr::null()
+            },
             initialLayout: VK_IMAGE_LAYOUT_UNDEFINED,
         };
         let mut image: VkImage = 0;
@@ -662,7 +671,7 @@ impl VkDeviceHandle {
         let rc = unsafe {
             (self.fns.gfx.create_graphics_pipelines)(
                 self.device,
-                0,
+                desc.pipeline_cache,
                 1,
                 &gp_info,
                 core::ptr::null(),

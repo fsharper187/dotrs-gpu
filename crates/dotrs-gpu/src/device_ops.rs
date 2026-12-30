@@ -55,6 +55,7 @@ impl Device {
                 let (raw, req_size, req_align, type_bits) = pal.create_buffer(PalBufferDesc {
                     size: desc.size,
                     usage: desc.usage.to_pal(),
+                    concurrent_sharing: desc.concurrent_queue_sharing,
                 })?;
                 let sub = match Self::alloc_vulkan_backing(
                     pal,
@@ -452,12 +453,22 @@ impl Device {
             let lr = state.layouts.get(l.index, l.generation, l.device_id)?;
             set_layouts.push(lr.raw);
         }
+        let cache_raw = match desc.cache {
+            Some(cid) => {
+                state
+                    .pipeline_caches
+                    .get(cid.index, cid.generation, cid.device_id)?
+                    .raw
+            }
+            None => 0,
+        };
         let (layout_raw, pipeline_raw) = match &state.backend {
-            DeviceBackend::Vulkan(pal) => pal.create_compute_pipeline(
+            DeviceBackend::Vulkan(pal) => pal.create_compute_pipeline_cached(
                 &set_layouts,
                 desc.push_constant_size,
                 shader_raw,
                 desc.entry_point,
+                cache_raw,
             )?,
             _ => (1, 1),
         };

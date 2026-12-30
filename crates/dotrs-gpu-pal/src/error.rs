@@ -15,6 +15,8 @@ pub enum PalErrorKind {
     FeatureNotSupported,
     SurfaceNotSupported,
     SurfaceLost,
+    ExternalMemoryNotSupported,
+    InvalidExternalHandle,
     BackendFailure,
     UnsupportedPlatform,
 }

@@ -1,7 +1,7 @@
 use alloc::vec::Vec;
 
 use crate::spirv::builder_core::SpirvBuilder;
-use crate::spirv::{ImageOperands, SpirvId};
+use crate::spirv::{Capability, Decoration, ImageOperands, SpirvId, StorageClass};
 
 impl SpirvBuilder {
     pub fn access_chain(&mut self, ptr_ty: SpirvId, base: SpirvId, indices: &[SpirvId]) -> SpirvId {
@@ -217,5 +217,95 @@ impl SpirvBuilder {
     /// Storage Image へのテクセル書き込み（`OpImageWrite`）。
     pub fn image_write(&mut self, image: SpirvId, coord: SpirvId, texel: SpirvId) {
         self.emit_body(99, &[image.0, coord.0, texel.0]);
+    }
+
+    /// 値コピー（`OpCopyObject`、NonUniform 修飾対象生成用）。
+    pub fn copy_object(&mut self, ty: SpirvId, operand: SpirvId) -> SpirvId {
+        self.emit_res1(83, ty, operand)
+    }
+
+    /// UniformConstant の固定長または可変長（`runtime_array = true`）テクスチャ配列変数を宣言します。
+    pub fn bindless_texture_array(
+        &mut self,
+        img_ty: SpirvId,
+        count: u32,
+        runtime_array: bool,
+        set: u32,
+        binding: u32,
+    ) -> SpirvId {
+        let arr_ty = if runtime_array {
+            self.capability(Capability::RuntimeDescriptorArray);
+            self.type_runtime_array(img_ty)
+        } else {
+            let len_c = self.const_u32(count.max(1));
+            self.type_array(img_ty, len_c)
+        };
+        let p_arr = self.type_pointer(StorageClass::UniformConstant, arr_ty);
+        let var = self.global_var(p_arr, StorageClass::UniformConstant);
+        self.decorate(var, Decoration::DescriptorSet, &[set]);
+        self.decorate(var, Decoration::Binding, &[binding]);
+        var
+    }
+
+    /// UniformConstant の固定長または可変長サンプラー配列変数を宣言します。
+    pub fn bindless_sampler_array(
+        &mut self,
+        count: u32,
+        runtime_array: bool,
+        set: u32,
+        binding: u32,
+    ) -> SpirvId {
+        let samp_ty = self.type_sampler();
+        let arr_ty = if runtime_array {
+            self.capability(Capability::RuntimeDescriptorArray);
+            self.type_runtime_array(samp_ty)
+        } else {
+            let len_c = self.const_u32(count.max(1));
+            self.type_array(samp_ty, len_c)
+        };
+        let p_arr = self.type_pointer(StorageClass::UniformConstant, arr_ty);
+        let var = self.global_var(p_arr, StorageClass::UniformConstant);
+        self.decorate(var, Decoration::DescriptorSet, &[set]);
+        self.decorate(var, Decoration::Binding, &[binding]);
+        var
+    }
+
+    /// Bindless テクスチャ配列・サンプラー配列から動的インデックスで明示 LOD サンプルします。
+    #[allow(clippy::too_many_arguments)]
+    pub fn sample_bindless_texture_lod(
+        &mut self,
+        res_ty: SpirvId,
+        img_ty: SpirvId,
+        tex_arr_var: SpirvId,
+        tex_index: SpirvId,
+        samp_arr_var: SpirvId,
+        samp_index: SpirvId,
+        coord: SpirvId,
+        lod: SpirvId,
+        non_uniform: bool,
+    ) -> SpirvId {
+        let u32_ty = self.type_u32();
+        let eff_tex_idx = if non_uniform {
+            self.capability(Capability::ShaderNonUniform);
+            self.capability(Capability::SampledImageArrayNonUniformIndexing);
+            let nu = self.copy_object(u32_ty, tex_index);
+            self.decorate(nu, Decoration::NonUniform, &[]);
+            nu
+        } else {
+            tex_index
+        };
+        let p_img = self.type_pointer(StorageClass::UniformConstant, img_ty);
+        let tex_ptr = self.access_chain(p_img, tex_arr_var, &[eff_tex_idx]);
+        let img = self.load(img_ty, tex_ptr);
+        if non_uniform {
+            self.decorate(img, Decoration::NonUniform, &[]);
+        }
+        let samp_ty = self.type_sampler();
+        let p_samp = self.type_pointer(StorageClass::UniformConstant, samp_ty);
+        let samp_ptr = self.access_chain(p_samp, samp_arr_var, &[samp_index]);
+        let samp = self.load(samp_ty, samp_ptr);
+        let si_ty = self.type_sampled_image(img_ty);
+        let si = self.sampled_image(si_ty, img, samp);
+        self.image_sample_explicit_lod(res_ty, si, coord, lod)
     }
 }

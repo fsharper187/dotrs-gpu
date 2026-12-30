@@ -422,6 +422,7 @@ pub fn run_gui_early_z_atlas_blend(dev: &Device) -> Result<String, String> {
                 true,
                 CompareFunction::Less,
             )),
+            cache: None,
         })
         .map_err(|e| format!("pipe_opaque: {e}"))?;
     let pipe_blend = dev
@@ -448,6 +449,7 @@ pub fn run_gui_early_z_atlas_blend(dev: &Device) -> Result<String, String> {
                 false,
                 CompareFunction::Less,
             )),
+            cache: None,
         })
         .map_err(|e| format!("pipe_blend: {e}"))?;
 
@@ -622,6 +624,7 @@ pub fn run_gui_early_z_atlas_blend(dev: &Device) -> Result<String, String> {
         }),
         primitive: PrimitiveState::default(),
         depth_stencil: None,
+        cache: None,
     });
     let dual_note = if dev.capabilities().dual_source_blending {
         let dp = dual_res.map_err(|e| format!("Dual-Source pipe 失敗: {e}"))?;

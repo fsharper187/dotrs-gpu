@@ -399,9 +399,19 @@ impl Device {
                 attributes: vb.attributes.iter().map(|a| a.to_pal()).collect(),
             });
         }
+        let cache_raw = match desc.cache {
+            Some(cid) => {
+                state
+                    .pipeline_caches
+                    .get(cid.index, cid.generation, cid.device_id)?
+                    .raw
+            }
+            None => 0,
+        };
         let pal_desc = PalGraphicsPipelineDesc {
             set_layouts,
             push_constant_size: desc.push_constant_size,
+            pipeline_cache: cache_raw,
             vertex_module: vs_raw,
             vertex_entry: String::from(desc.vertex.entry_point),
             vertex_buffers: pal_vbs,

@@ -124,6 +124,7 @@ pub struct PalImageDesc {
     pub dimension: PalImageDimension,
     pub format: PalFormat,
     pub usage: PalImageUsage,
+    pub concurrent_sharing: bool,
 }
 
 /// 画像ビュー生成記述子です。
@@ -368,6 +369,7 @@ pub struct PalDepthStencilState {
 pub struct PalGraphicsPipelineDesc {
     pub set_layouts: Vec<u64>,
     pub push_constant_size: u32,
+    pub pipeline_cache: u64,
     pub vertex_module: u64,
     pub vertex_entry: String,
     pub vertex_buffers: Vec<PalVertexBufferLayout>,

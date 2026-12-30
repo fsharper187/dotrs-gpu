@@ -8,6 +8,7 @@ use crate::error::{PalError, PalErrorKind, PalResult};
 use crate::types::{PalCapabilities, PalCommand, PalMemoryType, PalQueueRole};
 use crate::vk_cmd::record_and_submit;
 use crate::vk_defs::*;
+use crate::vk_ext::DeviceExternalMemoryFns;
 use crate::vk_fns::{DeviceCore13Fns, DeviceExtFns};
 use crate::vk_session::{VkInstanceInner, vk_check};
 use crate::vk_wsi::DeviceSwapchainFns;
@@ -29,6 +30,7 @@ pub struct VkDeviceHandle {
     pub(crate) device: VkDevice,
     pub(crate) fns: DeviceCore13Fns,
     pub(crate) _ext_fns: DeviceExtFns,
+    pub(crate) ext_mem_fns: DeviceExternalMemoryFns,
     pub(crate) swapchain_fns: Option<DeviceSwapchainFns>,
     pub(crate) capabilities: PalCapabilities,
     pub(crate) memory_types: Vec<PalMemoryType>,
@@ -38,6 +40,10 @@ pub struct VkDeviceHandle {
     pub(crate) unified_family: u32,
     pub(crate) compute_family: u32,
     pub(crate) transfer_family: u32,
+    pub(crate) unified_flags: u32,
+    pub(crate) compute_flags: u32,
+    pub(crate) transfer_flags: u32,
+    pub(crate) unique_queue_families: Vec<u32>,
     pub(crate) timeline: VkSemaphore,
     pub(crate) unified_cmd_pool: VkCommandPool,
     pub(crate) unified_cmd_bufs: Mutex<Vec<(u64, VkCommandBuffer)>>,
@@ -48,6 +54,10 @@ pub struct VkDeviceHandle {
     pub(crate) submit_lock: Mutex<()>,
     pub(crate) next_ticket: Mutex<u64>,
     pub(crate) mapped_chunks: Mutex<Vec<MappedChunk>>,
+    #[cfg(target_os = "windows")]
+    pub(crate) exported_open_handles: Mutex<Vec<usize>>,
+    #[cfg(target_os = "linux")]
+    pub(crate) exported_open_fds: Mutex<Vec<i32>>,
 }
 
 unsafe impl Send for VkDeviceHandle {}
@@ -142,27 +152,38 @@ impl VkDeviceHandle {
 
         let mut is_mapped = false;
         if map_host {
-            let mut raw_ptr: *mut c_void = core::ptr::null_mut();
-            let rc =
-                unsafe { (self.fns.map_memory)(self.device, memory, 0, size, 0, &mut raw_ptr) };
-            if rc != VK_SUCCESS || raw_ptr.is_null() {
-                unsafe { (self.fns.free_memory)(self.device, memory, core::ptr::null()) };
-                return Err(PalError::with_code(
-                    PalErrorKind::BackendFailure,
-                    rc,
-                    "vkMapMemory に失敗しました",
-                ));
-            }
-            let mut list = self.mapped_chunks.lock();
-            list.push(MappedChunk {
-                memory,
-                ptr: raw_ptr.cast::<u8>(),
-                size,
-                coherent,
-            });
-            is_mapped = true;
+            is_mapped = self
+                .map_existing_memory(memory, size, coherent)
+                .inspect_err(|_| {
+                    unsafe { (self.fns.free_memory)(self.device, memory, core::ptr::null()) };
+                })?;
         }
         Ok((memory, is_mapped))
+    }
+
+    pub(crate) fn map_existing_memory(
+        &self,
+        memory: VkDeviceMemory,
+        size: u64,
+        coherent: bool,
+    ) -> PalResult<bool> {
+        let mut raw_ptr: *mut c_void = core::ptr::null_mut();
+        let rc = unsafe { (self.fns.map_memory)(self.device, memory, 0, size, 0, &mut raw_ptr) };
+        if rc != VK_SUCCESS || raw_ptr.is_null() {
+            return Err(PalError::with_code(
+                PalErrorKind::BackendFailure,
+                rc,
+                "vkMapMemory に失敗しました",
+            ));
+        }
+        let mut list = self.mapped_chunks.lock();
+        list.push(MappedChunk {
+            memory,
+            ptr: raw_ptr.cast::<u8>(),
+            size,
+            coherent,
+        });
+        Ok(true)
     }
 
     pub fn free_memory(&self, memory: u64) {
@@ -375,6 +396,23 @@ impl VkDeviceHandle {
                 return;
             }
         }
+    }
+
+    pub(crate) fn acquire_cmd_buf_pub(
+        &self,
+        pool: VkCommandPool,
+        ring: &Mutex<Vec<(u64, VkCommandBuffer)>>,
+        completed: u64,
+    ) -> PalResult<VkCommandBuffer> {
+        self.acquire_cmd_buf(pool, ring, completed)
+    }
+
+    pub(crate) fn record_cmd_buf_ticket_pub(
+        ring: &Mutex<Vec<(u64, VkCommandBuffer)>>,
+        cb: VkCommandBuffer,
+        ticket: u64,
+    ) {
+        Self::record_cmd_buf_ticket(ring, cb, ticket);
     }
 
     pub(crate) fn acquire_unified_cmd_buf(&self, completed: u64) -> PalResult<VkCommandBuffer> {

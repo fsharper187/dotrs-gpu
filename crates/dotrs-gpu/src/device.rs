@@ -7,14 +7,38 @@ use crate::allocator::{
     AllocationDomain, DEFAULT_CHUNK_SIZE_BYTES, PoolChunk, SUBALLOC_THRESHOLD_BYTES, SubAllocation,
     TwoPathAllocator,
 };
+use crate::bindless::BindlessTableRes;
 use crate::capabilities::{AdapterInfo, DeviceCapabilities, QueueRole};
 use crate::error::{GpuError, GpuErrorKind, GpuResult};
 use crate::handle::{HandlePool, SubmissionTicket, TextureId, TextureViewId};
 use crate::mock::MockState;
+use crate::pipeline_cache::PipelineCacheRes;
 use crate::render_types::TextureFormat;
 use crate::surface_registry::SurfaceRegistry;
 use crate::texture::{TextureDescriptor, TextureLayout};
+use crate::transfer::StagingPool;
 use crate::types::{BufferUsage, MemoryLocation};
+
+/// `device.try_resource_stats()` が返す診断テレメトリスナップショットです。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub struct DeviceResourceStats {
+    pub live_buffers: usize,
+    pub live_textures: usize,
+    pub live_texture_views: usize,
+    pub live_samplers: usize,
+    pub live_bind_groups: usize,
+    pub live_bindless_tables: usize,
+    pub live_pipelines: usize,
+    pub live_pipeline_caches: usize,
+    pub live_swapchains: usize,
+    pub allocated_chunk_bytes: u64,
+    pub used_suballocated_bytes: u64,
+    pub dedicated_allocation_bytes: u64,
+    pub staging_pool_bytes: u64,
+    pub pending_deferred_destroys: usize,
+    pub completed_ticket: SubmissionTicket,
+    pub last_submitted_ticket: SubmissionTicket,
+}
 
 pub(crate) struct BufferRes {
     pub(crate) raw: u64,
@@ -101,8 +125,10 @@ pub(crate) struct DeviceState {
     pub(crate) shaders: HandlePool<ShaderRes>,
     pub(crate) layouts: HandlePool<LayoutRes>,
     pub(crate) bind_groups: HandlePool<BindGroupRes>,
+    pub(crate) bindless_tables: HandlePool<BindlessTableRes>,
     pub(crate) pipelines: HandlePool<PipelineRes>,
     pub(crate) render_pipelines: HandlePool<RenderPipelineRes>,
+    pub(crate) pipeline_caches: HandlePool<PipelineCacheRes>,
     pub(crate) textures: HandlePool<TextureRes>,
     pub(crate) texture_views: HandlePool<TextureViewRes>,
     pub(crate) samplers: HandlePool<SamplerRes>,
@@ -111,6 +137,7 @@ pub(crate) struct DeviceState {
     pub(crate) queries: HandlePool<QueryPoolRes>,
     pub(crate) swapchains: HandlePool<crate::device_swapchain::SwapchainRes>,
     pub(crate) retired_swapchains: Vec<crate::device_swapchain::RetiredSwapchain>,
+    pub(crate) staging_pool: StagingPool,
     pub(crate) surfaces: Arc<Mutex<SurfaceRegistry>>,
     pub(crate) last_ticket: u64,
 }
@@ -122,17 +149,20 @@ pub struct Device {
     pub(crate) capabilities: DeviceCapabilities,
     pub(crate) min_storage_align: u64,
     pub(crate) min_uniform_align: u64,
+    pub(crate) optimal_buffer_copy_offset_alignment: u64,
     pub(crate) timestamp_valid_bits: u32,
     pub(crate) state: Mutex<DeviceState>,
 }
 
 impl Device {
+    #[allow(clippy::too_many_arguments)]
     fn new_with_backend(
         device_id: u16,
         adapter_info: AdapterInfo,
         capabilities: DeviceCapabilities,
         min_storage_align: u64,
         min_uniform_align: u64,
+        optimal_buffer_copy_offset_alignment: u64,
         timestamp_valid_bits: u32,
         backend: DeviceBackend,
         surfaces: Arc<Mutex<SurfaceRegistry>>,
@@ -143,6 +173,7 @@ impl Device {
             capabilities,
             min_storage_align: min_storage_align.max(1),
             min_uniform_align: min_uniform_align.max(1),
+            optimal_buffer_copy_offset_alignment: optimal_buffer_copy_offset_alignment.max(4),
             timestamp_valid_bits,
             state: Mutex::new(DeviceState {
                 backend,
@@ -151,8 +182,10 @@ impl Device {
                 shaders: HandlePool::new(device_id),
                 layouts: HandlePool::new(device_id),
                 bind_groups: HandlePool::new(device_id),
+                bindless_tables: HandlePool::new(device_id),
                 pipelines: HandlePool::new(device_id),
                 render_pipelines: HandlePool::new(device_id),
+                pipeline_caches: HandlePool::new(device_id),
                 textures: HandlePool::new(device_id),
                 texture_views: HandlePool::new(device_id),
                 samplers: HandlePool::new(device_id),
@@ -161,6 +194,7 @@ impl Device {
                 queries: HandlePool::new(device_id),
                 swapchains: HandlePool::new(device_id),
                 retired_swapchains: Vec::new(),
+                staging_pool: StagingPool::new(),
                 surfaces,
                 last_ticket: 0,
             }),
@@ -181,6 +215,7 @@ impl Device {
             caps,
             pc.min_storage_buffer_offset_alignment,
             pc.min_uniform_buffer_offset_alignment,
+            pc.optimal_buffer_copy_offset_alignment,
             pc.timestamp_valid_bits,
             DeviceBackend::Vulkan(pal),
             surfaces,
@@ -200,6 +235,7 @@ impl Device {
             caps,
             256,
             256,
+            4,
             64,
             DeviceBackend::BareMetal(driver),
             surfaces,
@@ -218,6 +254,7 @@ impl Device {
             caps,
             256,
             256,
+            4,
             64,
             DeviceBackend::Mock(MockState::new()),
             surfaces,
@@ -358,6 +395,8 @@ impl Drop for Device {
         let mut retired_swapchains = core::mem::take(&mut state.retired_swapchains);
         let render_pipelines = state.render_pipelines.drain_all();
         let pipelines = state.pipelines.drain_all();
+        let pipeline_caches = state.pipeline_caches.drain_all();
+        let bindless_tables = state.bindless_tables.drain_all();
         let bind_groups = state.bind_groups.drain_all();
         let layouts = state.layouts.drain_all();
         let shaders = state.shaders.drain_all();
@@ -367,6 +406,7 @@ impl Drop for Device {
         let image_cores = core::mem::take(&mut state.image_cores);
         let queries = state.queries.drain_all();
         let buffers = state.buffers.drain_all();
+        let staging_chunks = state.staging_pool.drain_all();
         let memories = state.allocator.drain_all_memories();
 
         for sc in swapchains {
@@ -391,6 +431,12 @@ impl Drop for Device {
                 }
                 for p in pipelines {
                     pal.destroy_compute_pipeline(p.layout_raw, p.pipeline_raw);
+                }
+                for pc in pipeline_caches {
+                    pal.destroy_pipeline_cache(pc.raw);
+                }
+                for bt in bindless_tables {
+                    pal.destroy_descriptor_pool(bt.pool_raw);
                 }
                 for bg in bind_groups {
                     pal.destroy_descriptor_pool(bg.pool_raw);
@@ -420,6 +466,12 @@ impl Drop for Device {
                 for b in buffers {
                     pal.destroy_buffer(b.raw);
                 }
+                for sc in staging_chunks {
+                    pal.destroy_buffer(sc.raw_buffer);
+                    if sc.memory != 0 {
+                        pal.free_memory(sc.memory);
+                    }
+                }
                 for m in memories {
                     pal.free_memory(m);
                 }
@@ -447,8 +499,14 @@ impl Drop for Device {
                 for b in buffers {
                     let _ = drv.destroy_buffer(b.raw);
                 }
+                for sc in staging_chunks {
+                    let _ = drv.destroy_buffer(sc.raw_buffer);
+                }
             }
             DeviceBackend::Mock(mock) => {
+                for pc in pipeline_caches {
+                    mock.destroy_pipeline_cache(pc.raw);
+                }
                 for s in shaders {
                     mock.destroy_shader(s.raw);
                 }
@@ -467,6 +525,11 @@ impl Drop for Device {
                 }
                 for b in buffers {
                     mock.destroy_buffer(b.raw);
+                }
+                for sc in staging_chunks {
+                    if sc.is_mock {
+                        mock.destroy_buffer(sc.raw_buffer);
+                    }
                 }
             }
         }

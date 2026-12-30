@@ -3,7 +3,7 @@ use dotrs_gpu_pal::{
     PalStencilOp, PalVertexAttribute, PalVertexFormat, PalVertexStepMode,
 };
 
-use crate::handle::{BindGroupLayoutId, ShaderModuleId};
+use crate::handle::{BindGroupLayoutId, PipelineCacheId, ShaderModuleId};
 use crate::render_types::{ColorTargetState, CompareFunction, TextureFormat};
 
 /// 頂点属性フォーマットです。
@@ -296,4 +296,13 @@ pub struct RenderPipelineDescriptor<'a> {
     pub fragment: Option<FragmentState<'a>>,
     pub primitive: PrimitiveState,
     pub depth_stencil: Option<DepthStencilState>,
+    pub cache: Option<PipelineCacheId>,
+}
+
+impl<'a> RenderPipelineDescriptor<'a> {
+    /// 使用する `PipelineCacheId` を指定します。
+    pub const fn with_cache(mut self, cache: PipelineCacheId) -> Self {
+        self.cache = Some(cache);
+        self
+    }
 }

@@ -300,6 +300,45 @@ impl DeviceCore13Fns {
                 b"vkDestroyPipelineLayout\0",
                 unsafe extern "system" fn(VkDevice, VkPipelineLayout, *const c_void)
             ),
+            create_pipeline_cache: load_dev_fn!(
+                gdpa,
+                dev,
+                b"vkCreatePipelineCache\0",
+                unsafe extern "system" fn(
+                    VkDevice,
+                    *const crate::vk_types_ext::VkPipelineCacheCreateInfo,
+                    *const c_void,
+                    *mut VkPipelineCache,
+                ) -> VkResult
+            ),
+            destroy_pipeline_cache: load_dev_fn!(
+                gdpa,
+                dev,
+                b"vkDestroyPipelineCache\0",
+                unsafe extern "system" fn(VkDevice, VkPipelineCache, *const c_void)
+            ),
+            get_pipeline_cache_data: load_dev_fn!(
+                gdpa,
+                dev,
+                b"vkGetPipelineCacheData\0",
+                unsafe extern "system" fn(
+                    VkDevice,
+                    VkPipelineCache,
+                    *mut usize,
+                    *mut c_void,
+                ) -> VkResult
+            ),
+            merge_pipeline_caches: load_dev_fn!(
+                gdpa,
+                dev,
+                b"vkMergePipelineCaches\0",
+                unsafe extern "system" fn(
+                    VkDevice,
+                    VkPipelineCache,
+                    u32,
+                    *const VkPipelineCache,
+                ) -> VkResult
+            ),
             create_compute_pipelines: load_dev_fn!(
                 gdpa,
                 dev,

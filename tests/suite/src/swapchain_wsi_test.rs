@@ -282,6 +282,7 @@ pub fn run_wsi_swapchain_multiframe() -> Result<String, String> {
                 true,
                 CompareFunction::Less,
             )),
+            cache: None,
         })
         .map_err(|e| format!("pipe: {e}"))?;
 

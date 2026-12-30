@@ -22,6 +22,12 @@ pub enum Capability {
     SampledCubeArray = 34,
     StorageImageExtendedFormats = 55,
     VariablePointersStorageBuffer = 4441,
+    ShaderNonUniform = 5301,
+    RuntimeDescriptorArray = 5302,
+    UniformBufferArrayNonUniformIndexing = 5306,
+    SampledImageArrayNonUniformIndexing = 5307,
+    StorageBufferArrayNonUniformIndexing = 5308,
+    StorageImageArrayNonUniformIndexing = 5309,
 }
 
 /// SPIR-V ExecutionModel 列挙値です。
@@ -91,6 +97,7 @@ pub enum Decoration {
     Binding = 33,
     DescriptorSet = 34,
     Offset = 35,
+    NonUniform = 5300,
 }
 
 /// SPIR-V 画像次元です。

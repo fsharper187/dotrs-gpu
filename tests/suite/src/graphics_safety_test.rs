@@ -210,6 +210,7 @@ pub fn run_graphics_safety_and_mock(dev: &Device) -> Result<String, String> {
             }),
             primitive: PrimitiveState::default(),
             depth_stencil: None,
+            cache: None,
         })
         .map_err(|e| format!("rp: {e}"))?;
 
@@ -271,6 +272,7 @@ pub fn run_graphics_safety_and_mock(dev: &Device) -> Result<String, String> {
             }),
             primitive: PrimitiveState::default(),
             depth_stencil: None,
+            cache: None,
         })
         .is_ok()
     {

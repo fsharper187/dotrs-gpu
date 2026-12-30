@@ -44,6 +44,11 @@ define_handle!(
 );
 define_handle!(BindGroupId, "世代付きバインドグループハンドルです。");
 define_handle!(
+    BindlessTableId,
+    "世代付き Bindless リソーステーブルハンドルです。"
+);
+define_handle!(PipelineCacheId, "世代付き PipelineCache ハンドルです。");
+define_handle!(
     ComputePipelineId,
     "世代付き Compute パイプラインハンドルです。"
 );
@@ -251,5 +256,9 @@ impl<T> HandlePool<T> {
 
     pub(crate) fn retired_count(&self) -> usize {
         self.graveyard.len()
+    }
+
+    pub(crate) fn live_count(&self) -> usize {
+        self.slots.iter().filter(|s| s.value.is_some()).count()
     }
 }

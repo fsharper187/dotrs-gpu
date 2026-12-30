@@ -289,7 +289,7 @@ impl MockState {
             ));
         };
         let buf_data = match self.buffers.get(buf_pos) {
-            Some((_, b)) => b.data.clone(),
+            Some((_, b)) => b.data.lock().clone(),
             None => return Ok(()),
         };
         let Some((_, img)) = self.images.get_mut(img_pos) else {
@@ -434,9 +434,10 @@ impl MockState {
                         .saturating_add(oy.saturating_add(yi).saturating_mul(s_rb))
                         .saturating_add(ox.saturating_mul(bpp));
                     let d0 = dst_z.saturating_add(yi.saturating_mul(dst_row_stride));
+                    let mut buf_locked = buf.data.lock();
                     if let (Some(src), Some(dst)) = (
                         img_data.get(s0..s0.saturating_add(row_bytes)),
-                        buf.data.get_mut(d0..d0.saturating_add(row_bytes)),
+                        buf_locked.get_mut(d0..d0.saturating_add(row_bytes)),
                     ) {
                         dst.copy_from_slice(src);
                     }

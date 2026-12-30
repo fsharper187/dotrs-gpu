@@ -107,6 +107,7 @@ pub fn run_sha256_test(dev: &Device) -> Result<String, String> {
             push_constant_size: 0,
             shader,
             entry_point: "main",
+            cache: None,
         })
         .map_err(|e| format!("SHA-256 パイプライン作成失敗: {e}"))?;
 
@@ -340,6 +341,7 @@ pub fn run_indirect_xform_test(dev: &Device) -> Result<String, String> {
             push_constant_size: 0,
             shader: sh_a,
             entry_point: "main",
+            cache: None,
         })
         .map_err(|e| format!("pipe_a 作成失敗: {e}"))?;
     let pipe_b = dev
@@ -348,6 +350,7 @@ pub fn run_indirect_xform_test(dev: &Device) -> Result<String, String> {
             push_constant_size: 64,
             shader: sh_b,
             entry_point: "main",
+            cache: None,
         })
         .map_err(|e| format!("pipe_b 作成失敗: {e}"))?;
 

@@ -6,6 +6,10 @@ use core::ffi::c_void;
 use crate::error::{PalError, PalErrorKind, PalResult};
 use crate::vk_defs::*;
 use crate::vk_fns_gfx::GraphicsCore13Fns;
+use crate::vk_types_ext::{
+    VkExternalBufferProperties, VkImageFormatProperties2, VkPhysicalDeviceExternalBufferInfo,
+    VkPhysicalDeviceImageFormatInfo2,
+};
 use crate::vk_types_graphics::VkFormatProperties;
 use crate::vk_types_wsi::VkExtensionProperties;
 
@@ -126,6 +130,20 @@ pub struct InstanceFns {
         unsafe extern "system" fn(VkPhysicalDevice, *mut VkPhysicalDeviceMemoryProperties2),
     pub get_physical_device_format_properties:
         unsafe extern "system" fn(VkPhysicalDevice, i32, *mut VkFormatProperties),
+    pub get_physical_device_external_buffer_properties: Option<
+        unsafe extern "system" fn(
+            VkPhysicalDevice,
+            *const VkPhysicalDeviceExternalBufferInfo,
+            *mut VkExternalBufferProperties,
+        ),
+    >,
+    pub get_physical_device_image_format_properties2: Option<
+        unsafe extern "system" fn(
+            VkPhysicalDevice,
+            *const VkPhysicalDeviceImageFormatInfo2,
+            *mut VkImageFormatProperties2,
+        ) -> VkResult,
+    >,
     pub create_device: unsafe extern "system" fn(
         VkPhysicalDevice,
         *const VkDeviceCreateInfo,
@@ -196,6 +214,38 @@ impl InstanceFns {
                 b"vkGetPhysicalDeviceFormatProperties\0",
                 unsafe extern "system" fn(VkPhysicalDevice, i32, *mut VkFormatProperties)
             ),
+            get_physical_device_external_buffer_properties: unsafe {
+                gipa(
+                    inst,
+                    b"vkGetPhysicalDeviceExternalBufferProperties\0".as_ptr(),
+                )
+                .map(|f| {
+                    core::mem::transmute::<
+                        unsafe extern "system" fn(),
+                        unsafe extern "system" fn(
+                            VkPhysicalDevice,
+                            *const VkPhysicalDeviceExternalBufferInfo,
+                            *mut VkExternalBufferProperties,
+                        ),
+                    >(f)
+                })
+            },
+            get_physical_device_image_format_properties2: unsafe {
+                gipa(
+                    inst,
+                    b"vkGetPhysicalDeviceImageFormatProperties2\0".as_ptr(),
+                )
+                .map(|f| {
+                    core::mem::transmute::<
+                        unsafe extern "system" fn(),
+                        unsafe extern "system" fn(
+                            VkPhysicalDevice,
+                            *const VkPhysicalDeviceImageFormatInfo2,
+                            *mut VkImageFormatProperties2,
+                        ) -> VkResult,
+                    >(f)
+                })
+            },
             create_device: load_entry_fn!(
                 gipa,
                 inst,
@@ -320,6 +370,21 @@ pub struct DeviceCore13Fns {
     ) -> VkResult,
     pub destroy_pipeline_layout:
         unsafe extern "system" fn(VkDevice, VkPipelineLayout, *const c_void),
+    pub create_pipeline_cache: unsafe extern "system" fn(
+        VkDevice,
+        *const crate::vk_types_ext::VkPipelineCacheCreateInfo,
+        *const c_void,
+        *mut VkPipelineCache,
+    ) -> VkResult,
+    pub destroy_pipeline_cache: unsafe extern "system" fn(VkDevice, VkPipelineCache, *const c_void),
+    pub get_pipeline_cache_data:
+        unsafe extern "system" fn(VkDevice, VkPipelineCache, *mut usize, *mut c_void) -> VkResult,
+    pub merge_pipeline_caches: unsafe extern "system" fn(
+        VkDevice,
+        VkPipelineCache,
+        u32,
+        *const VkPipelineCache,
+    ) -> VkResult,
     pub create_compute_pipelines: unsafe extern "system" fn(
         VkDevice,
         VkPipelineCache,

@@ -7,16 +7,17 @@ extern crate alloc;
 use core::hint::black_box;
 use dotrs::System::Numerics::{Matrix4x4, Vector4};
 use dotrs_gpu::spirv::{
-    BuiltIn, Decoration, ExecutionModel, SpirvBuilder, StorageClass, verify_words,
+    BuiltIn, Decoration, Dim, ExecutionModel, ImageFormat, SpirvBuilder, StorageClass, verify_words,
 };
 use dotrs_gpu::{
-    AcquireOutcome, BackendPreference, BareMetalGpuDriver, BufferDescriptor,
-    BufferTextureCopyRegion, BufferUsage, ColorAttachment, ColorTargetState, CommandEncoder,
-    DeviceDescriptor, FragmentState, Instance, InstanceDescriptor, MemoryLocation, PresentOutcome,
-    PrimitiveState, QueueRole, ReconfigureOutcome, RenderArea, RenderPassDescriptor,
-    RenderPipelineDescriptor, SamplerDescriptor, SurfaceDescriptor, SurfaceHandle,
-    SwapchainDescriptor, TextureBarrier, TextureDescriptor, TextureFormat, TextureLayout,
-    TextureUsage, VertexState, Viewport, try_register_gpu_driver,
+    AcquireOutcome, BackendPreference, BareMetalGpuDriver, BindlessTableDescriptor,
+    BufferDescriptor, BufferTextureCopyRegion, BufferUsage, ColorAttachment, ColorTargetState,
+    CommandEncoder, DeviceDescriptor, ExternalMemoryHandleKind, FragmentState, Instance,
+    InstanceDescriptor, MemoryLocation, PipelineCacheDescriptor, PipelineCacheLoadStatus,
+    PresentOutcome, PrimitiveState, QueueRole, ReconfigureOutcome, RenderArea,
+    RenderPassDescriptor, RenderPipelineDescriptor, SamplerDescriptor, SurfaceDescriptor,
+    SurfaceHandle, SwapchainDescriptor, TextureBarrier, TextureDescriptor, TextureFormat,
+    TextureLayout, TextureUsage, TransferBatch, VertexState, Viewport, try_register_gpu_driver,
 };
 use dotrs_gpu_pal::{PalError, PalErrorKind, PalResult};
 
@@ -93,13 +94,23 @@ fn build_min_vertex_shader() -> Option<alloc::vec::Vec<u32>> {
 fn build_min_fragment_shader() -> Option<alloc::vec::Vec<u32>> {
     let mut b = SpirvBuilder::new();
     let void_ty = b.type_void();
+    let f32_ty = b.type_f32();
+    let v2_ty = b.type_vec2();
     let v4_ty = b.type_vec4();
+    let img_ty = b.type_image(f32_ty, Dim::D2, 0, 0, 0, 1, ImageFormat::Unknown);
+    let tex_arr = b.bindless_texture_array(img_ty, 4, false, 0, 0);
+    let samp_arr = b.bindless_sampler_array(2, false, 0, 1);
     let p_out_v4 = b.type_pointer(StorageClass::Output, v4_ty);
     let col_var = b.global_var(p_out_v4, StorageClass::Output);
     b.decorate(col_var, Decoration::Location, &[0]);
     let fn_ty = b.type_function(void_ty, &[]);
     let (fid, _) = b.begin_function(void_ty, fn_ty);
     let c0 = b.const_f32(0.0);
+    let c05 = b.const_f32(0.5);
+    let uv = b.const_composite(v2_ty, &[c05, c05]);
+    let idx0 = b.const_u32(0);
+    let _sampled =
+        b.sample_bindless_texture_lod(v4_ty, img_ty, tex_arr, idx0, samp_arr, idx0, uv, c0, true);
     let c1 = b.const_f32(1.0);
     let col = b.const_composite(v4_ty, &[c1, c0, c0, c1]);
     b.store(col_var, col);
@@ -157,7 +168,25 @@ fn none_main() -> i32 {
             score = score.saturating_add(1);
         }
 
-        // v0.2 Graphics / Texture / Vertex+Fragment SPIR-V カバレッジ（+soft-float 監査対象）
+        // v1.0 PipelineCache（48B 自己検証封筒直列化・再ロード・破損フォールバック）
+        let mut pcache_opt = None;
+        if let Ok((pc, PipelineCacheLoadStatus::ColdEmpty)) =
+            dev.try_create_pipeline_cache(&PipelineCacheDescriptor::new())
+            && let Ok(blob) = dev.try_serialize_pipeline_cache(pc)
+            && blob.len() >= dotrs_gpu::PIPELINE_CACHE_ENVELOPE_SIZE
+            && let Ok((pc2, PipelineCacheLoadStatus::WarmLoaded { .. })) = dev
+                .try_create_pipeline_cache(&PipelineCacheDescriptor::new().with_initial_data(&blob))
+            && let Ok((_, PipelineCacheLoadStatus::ColdFallback(_))) = dev
+                .try_create_pipeline_cache(
+                    &PipelineCacheDescriptor::new().with_initial_data(&[0xAA; 16]),
+                )
+        {
+            let _ = dev.try_merge_pipeline_caches(pc2, &[pc]);
+            pcache_opt = Some(pc2);
+            score = score.saturating_add(1);
+        }
+
+        // v0.2/v1.0 Graphics / Texture / Bindless / TransferBatch カバレッジ（+soft-float 監査対象）
         if let (Some(vs_spv), Some(fs_spv)) =
             (build_min_vertex_shader(), build_min_fragment_shader())
             && verify_words(&vs_spv).is_ok()
@@ -172,11 +201,21 @@ fn none_main() -> i32 {
                 TextureFormat::Rgba8Unorm,
                 TextureUsage::COPY_SRC
                     .union(TextureUsage::COPY_DST)
+                    .union(TextureUsage::TEXTURE_BINDING)
                     .union(TextureUsage::RENDER_ATTACHMENT),
             ))
-            && let Ok(_samp) = dev.try_create_sampler(&SamplerDescriptor::new_nearest())
+            && let Ok(samp) = dev.try_create_sampler(&SamplerDescriptor::new_nearest())
+            && let Ok(table) =
+                dev.try_create_bindless_table(&BindlessTableDescriptor::new(4, 2, 0, 0))
+            && let Ok(bt_layout) = dev.try_bindless_table_layout(table)
+            && let Ok(slot0) = dev.try_allocate_bindless_sampled_texture(
+                table,
+                view,
+                TextureLayout::ShaderReadOnly,
+            )
+            && dev.try_allocate_bindless_sampler(table, samp).is_ok()
             && let Ok(pipe) = dev.try_create_render_pipeline(&RenderPipelineDescriptor {
-                layouts: &[],
+                layouts: &[bt_layout],
                 push_constant_size: 0,
                 vertex: VertexState {
                     module: vs,
@@ -190,16 +229,23 @@ fn none_main() -> i32 {
                 }),
                 primitive: PrimitiveState::default(),
                 depth_stencil: None,
+                cache: pcache_opt,
             })
         {
-            let mut genc = CommandEncoder::new();
-            let _ = genc.try_texture_barrier(&[TextureBarrier::new(
+            let mut batch = TransferBatch::new();
+            let _ = batch.try_write_buffer(buf, 0, &[9, 8, 7, 6]);
+            let _ = batch.try_write_texture(
                 tex,
+                BufferTextureCopyRegion::new_2d(4, 4),
                 TextureLayout::Undefined,
                 TextureLayout::TransferDst,
-            )]);
-            let _ =
-                genc.try_copy_buffer_to_texture(buf, tex, &[BufferTextureCopyRegion::new_2d(4, 4)]);
+                &[0u8; 64],
+            );
+            let tk_tr = dev
+                .try_submit_transfer_batch(&batch, QueueRole::DedicatedTransfer, &[])
+                .unwrap_or_default();
+
+            let mut genc = CommandEncoder::new();
             let _ = genc.try_texture_barrier(&[TextureBarrier::new(
                 tex,
                 TextureLayout::TransferDst,
@@ -212,6 +258,7 @@ fn none_main() -> i32 {
             });
             let _ = genc.try_set_viewport(Viewport::new(0.0, 0.0, 4.0, 4.0));
             let _ = genc.try_set_render_pipeline(pipe);
+            let _ = genc.try_set_bindless_table(0, table);
             let _ = genc.try_draw(3, 1, 0, 0);
             let _ = genc.try_end_render_pass();
             let _ = genc.try_texture_barrier(&[TextureBarrier::new(
@@ -221,15 +268,44 @@ fn none_main() -> i32 {
             )]);
             let _ =
                 genc.try_copy_texture_to_buffer(tex, buf, &[BufferTextureCopyRegion::new_2d(4, 4)]);
-            if let Ok(gcb) = genc.try_finish()
-                && dev.try_submit(QueueRole::Unified, &gcb).is_ok()
+            if dev
+                .try_submit_on_queue(QueueRole::Unified, genc, &[tk_tr])
+                .is_ok()
             {
                 let mut rb = [0u8; 4];
                 if dev.try_read_buffer(buf, 0, &mut rb).is_ok() && rb == [255, 0, 0, 255] {
                     score = score.saturating_add(1);
                 }
             }
+            let _ = dev.try_clear_bindless_sampled_texture_slot(table, slot0);
+            let _ = dev.try_destroy_bindless_table(table);
         }
+
+        // v1.0 ExternalMemory Mock 往復 + try_resource_stats カバレッジ
+        let em_desc = BufferDescriptor::new(
+            64,
+            BufferUsage::STORAGE.union(BufferUsage::COPY_SRC),
+            MemoryLocation::CpuToGpu,
+        );
+        if let Ok(eb) =
+            dev.try_create_exportable_buffer(&em_desc, ExternalMemoryHandleKind::BareMetalShared)
+            && let Ok(eh) =
+                dev.try_export_buffer_memory(eb, ExternalMemoryHandleKind::BareMetalShared)
+            && let Ok(ib) = dev.try_import_external_buffer(&em_desc, eh)
+            && dev
+                .try_write_buffer(eb, 0, &[0xDE, 0xAD, 0xBE, 0xEF])
+                .is_ok()
+        {
+            let mut rb = [0u8; 4];
+            if dev.try_read_buffer(ib, 0, &mut rb).is_ok()
+                && rb == [0xDE, 0xAD, 0xBE, 0xEF]
+                && dev.try_resource_stats().is_ok()
+            {
+                score = score.saturating_add(1);
+            }
+            let _ = dev.try_release_exported_external_handle(eh);
+        }
+
         // v0.3 Surface / Swapchain カバレッジ（+soft-float 監査対象）
         if let Ok(surf) =
             inst.try_create_surface(&SurfaceDescriptor::new(SurfaceHandle::BareMetal {
@@ -294,7 +370,7 @@ fn none_main() -> i32 {
         score = score.saturating_add(1);
     }
 
-    if black_box(score) >= 7 { 0 } else { 1 }
+    if black_box(score) >= 9 { 0 } else { 1 }
 }
 
 dotrs::entry!(none_main);

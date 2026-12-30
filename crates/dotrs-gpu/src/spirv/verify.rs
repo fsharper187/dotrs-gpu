@@ -37,6 +37,7 @@ const OP_ACCESS_CHAIN: u16 = 65;
 const OP_VECTOR_SHUFFLE: u16 = 79;
 const OP_COMPOSITE_CONSTRUCT: u16 = 80;
 const OP_COMPOSITE_EXTRACT: u16 = 81;
+const OP_COPY_OBJECT: u16 = 83;
 const OP_SAMPLED_IMAGE: u16 = 86;
 const OP_IMAGE_SAMPLE_IMPLICIT_LOD: u16 = 87;
 const OP_IMAGE_SAMPLE_EXPLICIT_LOD: u16 = 88;
@@ -131,6 +132,7 @@ fn result_id_word_index(opcode: u16) -> Option<usize> {
         | OP_VECTOR_SHUFFLE
         | OP_COMPOSITE_CONSTRUCT
         | OP_COMPOSITE_EXTRACT
+        | OP_COPY_OBJECT
         | OP_SAMPLED_IMAGE
         | OP_IMAGE_SAMPLE_IMPLICIT_LOD
         | OP_IMAGE_SAMPLE_EXPLICIT_LOD
@@ -247,6 +249,8 @@ pub fn verify_words(words: &[u32]) -> GpuResult<VerifiedSpirvInfo> {
     let mut defined_functions: Vec<u32> = Vec::new();
     let mut has_memory_model = false;
     let mut in_function = false;
+    let mut has_shader_non_uniform_cap = false;
+    let mut uses_non_uniform_dec = false;
 
     while pos < words.len() {
         let header = words.get(pos).copied().unwrap_or(0);
@@ -285,6 +289,18 @@ pub fn verify_words(words: &[u32]) -> GpuResult<VerifiedSpirvInfo> {
         }
 
         match opcode {
+            17 => {
+                // OpCapability
+                if word_count >= 2 && words.get(pos.saturating_add(1)).copied() == Some(5301) {
+                    has_shader_non_uniform_cap = true;
+                }
+            }
+            71 => {
+                // OpDecorate
+                if word_count >= 3 && words.get(pos.saturating_add(2)).copied() == Some(5300) {
+                    uses_non_uniform_dec = true;
+                }
+            }
             OP_MEMORY_MODEL => {
                 if word_count != 3 {
                     return Err(GpuError::new(
@@ -365,6 +381,12 @@ pub fn verify_words(words: &[u32]) -> GpuResult<VerifiedSpirvInfo> {
         return Err(GpuError::new(
             GpuErrorKind::InvalidSpirv,
             "OpMemoryModel が欠落しています",
+        ));
+    }
+    if uses_non_uniform_dec && !has_shader_non_uniform_cap {
+        return Err(GpuError::new(
+            GpuErrorKind::InvalidSpirv,
+            "Decoration::NonUniform 使用時は Capability::ShaderNonUniform が必須です",
         ));
     }
     if entry_points.is_empty() {

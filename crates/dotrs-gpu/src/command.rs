@@ -2,8 +2,8 @@ use alloc::vec::Vec;
 
 use crate::error::{GpuError, GpuErrorKind, GpuResult};
 use crate::handle::{
-    BindGroupId, BindGroupLayoutId, BufferId, ComputePipelineId, QueryPoolId, RenderPipelineId,
-    TextureId, TextureViewId,
+    BindGroupId, BindGroupLayoutId, BindlessTableId, BufferId, ComputePipelineId, QueryPoolId,
+    RenderPipelineId, TextureId, TextureViewId,
 };
 use crate::render_types::{
     ColorAttachment, DepthStencilAttachment, IndexFormat, RenderArea, RenderPassDescriptor,
@@ -22,6 +22,16 @@ pub(crate) enum RecordedCommand {
         pipeline_layout_owner: ComputePipelineId,
         set_index: u32,
         bind_group: BindGroupId,
+    },
+    BindComputeBindless {
+        pipeline_layout_owner: ComputePipelineId,
+        set_index: u32,
+        table: BindlessTableId,
+    },
+    BindRenderBindless {
+        pipeline_layout_owner: RenderPipelineId,
+        set_index: u32,
+        table: BindlessTableId,
     },
     PushConstants {
         pipeline_layout_owner: ComputePipelineId,
@@ -176,6 +186,7 @@ pub struct CommandBuffer {
     pub(crate) commands: Vec<RecordedCommand>,
     pub(crate) referenced_buffers: Vec<BufferId>,
     pub(crate) referenced_bind_groups: Vec<BindGroupId>,
+    pub(crate) referenced_bindless_tables: Vec<BindlessTableId>,
     pub(crate) referenced_layouts: Vec<BindGroupLayoutId>,
     pub(crate) referenced_pipelines: Vec<ComputePipelineId>,
     pub(crate) referenced_render_pipelines: Vec<RenderPipelineId>,
@@ -194,6 +205,7 @@ pub struct CommandEncoder {
     pub(crate) commands: Vec<RecordedCommand>,
     pub(crate) referenced_buffers: Vec<BufferId>,
     pub(crate) referenced_bind_groups: Vec<BindGroupId>,
+    pub(crate) referenced_bindless_tables: Vec<BindlessTableId>,
     pub(crate) referenced_layouts: Vec<BindGroupLayoutId>,
     pub(crate) referenced_pipelines: Vec<ComputePipelineId>,
     pub(crate) referenced_render_pipelines: Vec<RenderPipelineId>,
@@ -220,6 +232,7 @@ impl CommandEncoder {
             commands: Vec::new(),
             referenced_buffers: Vec::new(),
             referenced_bind_groups: Vec::new(),
+            referenced_bindless_tables: Vec::new(),
             referenced_layouts: Vec::new(),
             referenced_pipelines: Vec::new(),
             referenced_render_pipelines: Vec::new(),
@@ -499,6 +512,7 @@ impl CommandEncoder {
             commands: self.commands,
             referenced_buffers: self.referenced_buffers,
             referenced_bind_groups: self.referenced_bind_groups,
+            referenced_bindless_tables: self.referenced_bindless_tables,
             referenced_layouts: self.referenced_layouts,
             referenced_pipelines: self.referenced_pipelines,
             referenced_render_pipelines: self.referenced_render_pipelines,

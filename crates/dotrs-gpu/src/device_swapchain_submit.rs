@@ -1,8 +1,8 @@
 use dotrs_gpu_pal::{PalAcquireStatus, PalPresentStatus};
 
 use crate::command::CommandEncoder;
-use crate::device::{Device, DeviceBackend, DeviceState};
-use crate::device_submit::{mark_image_core_used, mark_view_parent_used, translate_command_buffer};
+use crate::device::{Device, DeviceBackend};
+use crate::device_submit::translate_command_buffer;
 use crate::error::{GpuError, GpuErrorKind, GpuResult};
 use crate::handle::{SubmissionTicket, SwapchainId};
 use crate::surface::{AcquireOutcome, MockSwapchainStatus, PresentOutcome, SwapchainFrame};
@@ -315,7 +315,7 @@ impl Device {
             }
             s.frame_slot = frame_slot.saturating_add(1) % frame_count;
         }
-        mark_command_refs_used(&mut state, &cmd_buf, &extra_views, ticket);
+        crate::device_submit::mark_cb_resources_used(&mut state, &cmd_buf, &extra_views, ticket);
 
         let outcome = match pstatus {
             PalPresentStatus::Presented => PresentOutcome::Presented,
@@ -358,70 +358,5 @@ impl Device {
             .swapchains
             .get(id.index, id.generation, id.device_id)?;
         Ok((s.mock_present_count, s.mock_last_pixel))
-    }
-}
-
-fn mark_command_refs_used(
-    state: &mut DeviceState,
-    cmd_buf: &crate::command::CommandBuffer,
-    extra_views: &[crate::handle::TextureViewId],
-    ticket: SubmissionTicket,
-) {
-    for b in &cmd_buf.referenced_buffers {
-        let _ = state
-            .buffers
-            .mark_used(b.index, b.generation, b.device_id, ticket);
-    }
-    for bg in &cmd_buf.referenced_bind_groups {
-        let _ = state
-            .bind_groups
-            .mark_used(bg.index, bg.generation, bg.device_id, ticket);
-        let vids = state
-            .bind_groups
-            .get(bg.index, bg.generation, bg.device_id)
-            .map(|r| r.referenced_views.clone())
-            .unwrap_or_default();
-        for vid in vids {
-            let _ = state
-                .texture_views
-                .mark_used(vid.index, vid.generation, vid.device_id, ticket);
-            mark_view_parent_used(state, vid, ticket);
-        }
-    }
-    for l in &cmd_buf.referenced_layouts {
-        let _ = state
-            .layouts
-            .mark_used(l.index, l.generation, l.device_id, ticket);
-    }
-    for p in &cmd_buf.referenced_pipelines {
-        let _ = state
-            .pipelines
-            .mark_used(p.index, p.generation, p.device_id, ticket);
-    }
-    for rp in &cmd_buf.referenced_render_pipelines {
-        let _ = state
-            .render_pipelines
-            .mark_used(rp.index, rp.generation, rp.device_id, ticket);
-    }
-    for t in &cmd_buf.referenced_textures {
-        let _ = state
-            .textures
-            .mark_used(t.index, t.generation, t.device_id, ticket);
-        mark_image_core_used(state, *t, ticket);
-    }
-    for v in cmd_buf
-        .referenced_texture_views
-        .iter()
-        .chain(extra_views.iter())
-    {
-        let _ = state
-            .texture_views
-            .mark_used(v.index, v.generation, v.device_id, ticket);
-        mark_view_parent_used(state, *v, ticket);
-    }
-    for q in &cmd_buf.referenced_queries {
-        let _ = state
-            .queries
-            .mark_used(q.index, q.generation, q.device_id, ticket);
     }
 }

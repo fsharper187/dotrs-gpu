@@ -1,6 +1,7 @@
 use alloc::string::String;
 use alloc::vec::Vec;
 
+use crate::types_ext::{PalBindlessCapabilities, PalExternalMemoryCapabilities};
 use crate::types_gfx::{
     PalBufferImageCopy, PalImageBarrier, PalImageCopy, PalImageLayout, PalIndexType, PalRect2D,
     PalRenderPassDesc, PalViewport,
@@ -162,9 +163,13 @@ pub struct PalCapabilities {
     pub max_image_array_layers: u32,
     pub min_storage_buffer_offset_alignment: u64,
     pub min_uniform_buffer_offset_alignment: u64,
+    pub optimal_buffer_copy_offset_alignment: u64,
+    pub optimal_buffer_copy_row_pitch_alignment: u64,
     pub non_coherent_atom_size: u64,
     pub timestamp_valid_bits: u32,
     pub swapchain_supported: bool,
+    pub bindless: PalBindlessCapabilities,
+    pub external_memory: PalExternalMemoryCapabilities,
 }
 
 impl Default for PalCapabilities {
@@ -207,9 +212,13 @@ impl Default for PalCapabilities {
             max_image_array_layers: 256,
             min_storage_buffer_offset_alignment: 256,
             min_uniform_buffer_offset_alignment: 256,
+            optimal_buffer_copy_offset_alignment: 4,
+            optimal_buffer_copy_row_pitch_alignment: 4,
             non_coherent_atom_size: 256,
             timestamp_valid_bits: 0,
             swapchain_supported: false,
+            bindless: PalBindlessCapabilities::default(),
+            external_memory: PalExternalMemoryCapabilities::default(),
         }
     }
 }
@@ -254,6 +263,7 @@ pub struct PalAdapterInfo {
     pub device_id: u32,
     pub api_version: u32,
     pub driver_version: u32,
+    pub pipeline_cache_uuid: [u8; 16],
     pub driver_name: String,
     pub driver_info: String,
     pub kind: PalAdapterKind,
@@ -267,6 +277,7 @@ pub struct PalAdapterInfo {
 pub struct PalBufferDesc {
     pub size: u64,
     pub usage: PalBufferUsage,
+    pub concurrent_sharing: bool,
 }
 
 /// デスクリプタセットレイアウトの単一バインディング定義です。

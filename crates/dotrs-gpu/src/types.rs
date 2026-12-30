@@ -6,7 +6,8 @@ use dotrs_gpu_pal::{
 };
 
 use crate::handle::{
-    BindGroupLayoutId, BufferId, SamplerId, ShaderModuleId, SurfaceId, TextureViewId,
+    BindGroupLayoutId, BufferId, PipelineCacheId, SamplerId, ShaderModuleId, SurfaceId,
+    TextureViewId,
 };
 use crate::texture::TextureLayout;
 
@@ -123,6 +124,7 @@ pub struct BufferDescriptor {
     pub usage: BufferUsage,
     pub location: MemoryLocation,
     pub dedicated: bool,
+    pub concurrent_queue_sharing: bool,
 }
 
 impl BufferDescriptor {
@@ -133,12 +135,19 @@ impl BufferDescriptor {
             usage,
             location,
             dedicated: false,
+            concurrent_queue_sharing: false,
         }
     }
 
     /// 大口・専用メモリブロック確保を明示指定します。
     pub const fn with_dedicated(mut self, dedicated: bool) -> Self {
         self.dedicated = dedicated;
+        self
+    }
+
+    /// 異種キューファミリ間での同時共有（`VK_SHARING_MODE_CONCURRENT`）を有効化します。
+    pub const fn with_concurrent_queue_sharing(mut self, enabled: bool) -> Self {
+        self.concurrent_queue_sharing = enabled;
         self
     }
 }
@@ -202,6 +211,7 @@ pub struct BindingFlags(pub u32);
 impl BindingFlags {
     pub const NONE: Self = Self(0);
     pub const UPDATE_AFTER_BIND: Self = Self(0x0000_0001);
+    pub const UPDATE_UNUSED_WHILE_PENDING: Self = Self(0x0000_0002);
     pub const PARTIALLY_BOUND: Self = Self(0x0000_0004);
     pub const VARIABLE_DESCRIPTOR_COUNT: Self = Self(0x0000_0008);
 
@@ -272,6 +282,31 @@ pub struct ComputePipelineDescriptor<'a> {
     pub push_constant_size: u32,
     pub shader: ShaderModuleId,
     pub entry_point: &'a str,
+    pub cache: Option<PipelineCacheId>,
+}
+
+impl<'a> ComputePipelineDescriptor<'a> {
+    /// 既定（キャッシュ未指定）の Compute パイプライン記述子を作成します。
+    pub const fn new(
+        layouts: &'a [BindGroupLayoutId],
+        push_constant_size: u32,
+        shader: ShaderModuleId,
+        entry_point: &'a str,
+    ) -> Self {
+        Self {
+            layouts,
+            push_constant_size,
+            shader,
+            entry_point,
+            cache: None,
+        }
+    }
+
+    /// 使用する `PipelineCacheId` を指定します。
+    pub const fn with_cache(mut self, cache: PipelineCacheId) -> Self {
+        self.cache = Some(cache);
+        self
+    }
 }
 
 /// パイプラインステージビットフラグ（Synchronization2）です。

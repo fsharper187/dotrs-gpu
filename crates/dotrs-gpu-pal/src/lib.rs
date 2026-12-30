@@ -4,6 +4,7 @@ extern crate alloc;
 
 #[cfg(any(target_os = "windows", target_os = "linux"))]
 mod dynlib;
+mod session_ext;
 mod session_gfx;
 mod session_wsi;
 #[cfg(any(target_os = "windows", target_os = "linux"))]
@@ -17,6 +18,10 @@ mod vk_defs_cmd;
 #[cfg(any(target_os = "windows", target_os = "linux"))]
 mod vk_device;
 #[cfg(any(target_os = "windows", target_os = "linux"))]
+mod vk_ext;
+#[cfg(any(target_os = "windows", target_os = "linux"))]
+mod vk_ext_mem;
+#[cfg(any(target_os = "windows", target_os = "linux"))]
 mod vk_fns;
 #[cfg(any(target_os = "windows", target_os = "linux"))]
 mod vk_fns_dev;
@@ -25,9 +30,13 @@ mod vk_fns_gfx;
 #[cfg(any(target_os = "windows", target_os = "linux"))]
 mod vk_graphics;
 #[cfg(any(target_os = "windows", target_os = "linux"))]
+mod vk_query;
+#[cfg(any(target_os = "windows", target_os = "linux"))]
 mod vk_resources;
 #[cfg(any(target_os = "windows", target_os = "linux"))]
 mod vk_session;
+#[cfg(any(target_os = "windows", target_os = "linux"))]
+mod vk_types_ext;
 #[cfg(any(target_os = "windows", target_os = "linux"))]
 mod vk_types_graphics;
 #[cfg(any(target_os = "windows", target_os = "linux"))]
@@ -47,6 +56,10 @@ pub use types::{
     PalBufferBindEntry, PalBufferDesc, PalBufferUsage, PalCapabilities, PalCommand,
     PalDescriptorType, PalMemoryBarrier, PalMemoryType, PalPipelineStage, PalQueueFamilyInfo,
     PalQueueRole, PalShaderStage, PalTimestampStage,
+};
+pub use types_ext::{
+    PalBindingFlags, PalBindlessCapabilities, PalExternalMemoryCapabilities,
+    PalExternalMemoryHandle, PalExternalMemoryHandleKind,
 };
 pub use types_gfx::{
     PalAddressMode, PalBlendComponent, PalBlendFactor, PalBlendOp, PalBlendState,
@@ -70,6 +83,7 @@ pub mod baremetal;
 pub mod error;
 pub mod session;
 pub mod types;
+pub mod types_ext;
 pub mod types_gfx;
 pub mod types_wsi;
 pub mod win32_probe;

@@ -7,7 +7,10 @@ use core::sync::atomic::{AtomicU16, Ordering};
 use dotrs::System::Threading::Mutex;
 use dotrs_gpu_pal::{PalInstance, is_vulkan_platform_supported, registered_gpu_driver};
 
-use crate::capabilities::{AdapterInfo, AdapterKind, DeviceCapabilities, SubgroupOperations};
+use crate::capabilities::{
+    AdapterInfo, AdapterKind, BindlessCapabilities, DeviceCapabilities, ExternalMemoryCapabilities,
+    SubgroupOperations,
+};
 use crate::device::Device;
 use crate::error::{GpuError, GpuErrorKind, GpuResult};
 use crate::handle::SurfaceId;
@@ -103,6 +106,7 @@ impl Instance {
         })?;
         let mut caps = default_virtual_caps();
         caps.swapchain_supported = drv.supports_surface();
+        caps.external_memory.bare_metal_shared = drv.supports_external_memory();
         let adapter = AdapterInfo {
             index: 0,
             name: String::from(drv.adapter_name()),
@@ -111,6 +115,8 @@ impl Instance {
             api_version_major: 1,
             api_version_minor: 3,
             api_version_patch: 0,
+            driver_version: 1,
+            pipeline_cache_uuid: [0xB4; 16],
             driver_name: String::from("BareMetalGpuDriver"),
             driver_info: String::from("VTable"),
             kind: AdapterKind::BareMetal,
@@ -133,13 +139,15 @@ impl Instance {
         let adapter = AdapterInfo {
             index: 0,
             name: String::from("dotrs-gpu MockAdapter"),
-            vendor_id: 0,
-            device_id: 0,
+            vendor_id: 0x1D07,
+            device_id: 0x0100,
             api_version_major: 1,
             api_version_minor: 3,
             api_version_patch: 0,
+            driver_version: 1,
+            pipeline_cache_uuid: [0x42; 16],
             driver_name: String::from("MockBackend"),
-            driver_info: String::from("0.3.0"),
+            driver_info: String::from("1.0.0"),
             kind: AdapterKind::Mock,
             capabilities: default_virtual_caps(),
         };
@@ -318,5 +326,30 @@ const fn default_virtual_caps() -> DeviceCapabilities {
         max_image_dimension_3d: 2_048,
         max_image_array_layers: 2_048,
         swapchain_supported: true,
+        bindless: BindlessCapabilities {
+            partially_bound: true,
+            sampled_image_update_after_bind: true,
+            storage_image_update_after_bind: true,
+            storage_buffer_update_after_bind: true,
+            update_unused_while_pending: true,
+            variable_descriptor_count: true,
+            runtime_descriptor_array: true,
+            sampled_image_non_uniform_indexing: true,
+            storage_image_non_uniform_indexing: true,
+            storage_buffer_non_uniform_indexing: true,
+            max_update_after_bind_descriptors_in_all_pools: 65_536,
+            max_sampled_images: 16_384,
+            max_storage_images: 4_096,
+            max_storage_buffers: 4_096,
+            max_samplers: 2_048,
+        },
+        external_memory: ExternalMemoryCapabilities {
+            opaque_win32: false,
+            d3d11_texture: false,
+            d3d12_resource: false,
+            opaque_fd: false,
+            dma_buf: false,
+            bare_metal_shared: true,
+        },
     }
 }

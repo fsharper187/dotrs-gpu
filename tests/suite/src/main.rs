@@ -15,6 +15,10 @@ mod swapchain_safety_mock_test;
 mod swapchain_wsi_test;
 mod texture_cv_shaders;
 mod texture_cv_test;
+mod v1_bindless_test;
+mod v1_external_memory_test;
+mod v1_pipeline_cache_test;
+mod v1_transfer_multiqueue_test;
 mod xform_shader;
 
 use alloc::format;
@@ -146,6 +150,34 @@ fn suite_main() -> i32 {
             Ok(()),
         ),
         Err(e) => record("swapchain_safety_and_mock_state_machine", Err(e)),
+    }
+    match v1_bindless_test::run_bindless_dynamic_indexing_and_update(&dev) {
+        Ok(detail) => record(
+            &format!("v1_bindless_dynamic_indexing_and_update ({detail})"),
+            Ok(()),
+        ),
+        Err(e) => record("v1_bindless_dynamic_indexing_and_update", Err(e)),
+    }
+    match v1_pipeline_cache_test::run_pipeline_cache_envelope_test(&dev) {
+        Ok(detail) => record(
+            &format!("v1_pipeline_cache_48b_envelope_and_fallback ({detail})"),
+            Ok(()),
+        ),
+        Err(e) => record("v1_pipeline_cache_48b_envelope_and_fallback", Err(e)),
+    }
+    match v1_transfer_multiqueue_test::run_transfer_batch_and_multiqueue(&dev) {
+        Ok(detail) => record(
+            &format!("v1_transfer_batch_and_multiqueue_chain ({detail})"),
+            Ok(()),
+        ),
+        Err(e) => record("v1_transfer_batch_and_multiqueue_chain", Err(e)),
+    }
+    match v1_external_memory_test::run_external_memory_test(&dev) {
+        Ok(detail) => record(
+            &format!("v1_external_memory_export_import_roundtrip ({detail})"),
+            Ok(()),
+        ),
+        Err(e) => record("v1_external_memory_export_import_roundtrip", Err(e)),
     }
 
     Console::write_line(&format!("SUMMARY: PASS={pass} FAIL={fail}"));

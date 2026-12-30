@@ -1,6 +1,76 @@
 use alloc::string::String;
 
-use dotrs_gpu_pal::{PalAdapterInfo, PalAdapterKind, PalCapabilities, PalQueueRole};
+use dotrs_gpu_pal::{
+    PalAdapterInfo, PalAdapterKind, PalBindlessCapabilities, PalCapabilities,
+    PalExternalMemoryCapabilities, PalQueueRole,
+};
+
+/// Descriptor Indexing / Bindless 細粒度機能サポート状況です。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub struct BindlessCapabilities {
+    pub partially_bound: bool,
+    pub sampled_image_update_after_bind: bool,
+    pub storage_image_update_after_bind: bool,
+    pub storage_buffer_update_after_bind: bool,
+    pub update_unused_while_pending: bool,
+    pub variable_descriptor_count: bool,
+    pub runtime_descriptor_array: bool,
+    pub sampled_image_non_uniform_indexing: bool,
+    pub storage_image_non_uniform_indexing: bool,
+    pub storage_buffer_non_uniform_indexing: bool,
+    pub max_update_after_bind_descriptors_in_all_pools: u32,
+    pub max_sampled_images: u32,
+    pub max_storage_images: u32,
+    pub max_storage_buffers: u32,
+    pub max_samplers: u32,
+}
+
+impl From<PalBindlessCapabilities> for BindlessCapabilities {
+    fn from(c: PalBindlessCapabilities) -> Self {
+        Self {
+            partially_bound: c.partially_bound,
+            sampled_image_update_after_bind: c.sampled_image_update_after_bind,
+            storage_image_update_after_bind: c.storage_image_update_after_bind,
+            storage_buffer_update_after_bind: c.storage_buffer_update_after_bind,
+            update_unused_while_pending: c.update_unused_while_pending,
+            variable_descriptor_count: c.variable_descriptor_count,
+            runtime_descriptor_array: c.runtime_descriptor_array,
+            sampled_image_non_uniform_indexing: c.sampled_image_non_uniform_indexing,
+            storage_image_non_uniform_indexing: c.storage_image_non_uniform_indexing,
+            storage_buffer_non_uniform_indexing: c.storage_buffer_non_uniform_indexing,
+            max_update_after_bind_descriptors_in_all_pools: c
+                .max_update_after_bind_descriptors_in_all_pools,
+            max_sampled_images: c.max_sampled_images,
+            max_storage_images: c.max_storage_images,
+            max_storage_buffers: c.max_storage_buffers,
+            max_samplers: c.max_samplers,
+        }
+    }
+}
+
+/// 外部メモリ連携（External Memory Interop）の対応ハンドル種別情報です。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub struct ExternalMemoryCapabilities {
+    pub opaque_win32: bool,
+    pub d3d11_texture: bool,
+    pub d3d12_resource: bool,
+    pub opaque_fd: bool,
+    pub dma_buf: bool,
+    pub bare_metal_shared: bool,
+}
+
+impl From<PalExternalMemoryCapabilities> for ExternalMemoryCapabilities {
+    fn from(c: PalExternalMemoryCapabilities) -> Self {
+        Self {
+            opaque_win32: c.opaque_win32,
+            d3d11_texture: c.d3d11_texture,
+            d3d12_resource: c.d3d12_resource,
+            opaque_fd: c.opaque_fd,
+            dma_buf: c.dma_buf,
+            bare_metal_shared: c.bare_metal_shared,
+        }
+    }
+}
 
 /// アダプタ種別です。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -102,6 +172,8 @@ pub struct DeviceCapabilities {
     pub max_image_dimension_3d: u32,
     pub max_image_array_layers: u32,
     pub swapchain_supported: bool,
+    pub bindless: BindlessCapabilities,
+    pub external_memory: ExternalMemoryCapabilities,
 }
 
 impl From<PalCapabilities> for DeviceCapabilities {
@@ -142,6 +214,8 @@ impl From<PalCapabilities> for DeviceCapabilities {
             max_image_dimension_3d: c.max_image_dimension_3d,
             max_image_array_layers: c.max_image_array_layers,
             swapchain_supported: c.swapchain_supported,
+            bindless: BindlessCapabilities::from(c.bindless),
+            external_memory: ExternalMemoryCapabilities::from(c.external_memory),
         }
     }
 }
@@ -156,6 +230,8 @@ pub struct AdapterInfo {
     pub api_version_major: u32,
     pub api_version_minor: u32,
     pub api_version_patch: u32,
+    pub driver_version: u32,
+    pub pipeline_cache_uuid: [u8; 16],
     pub driver_name: String,
     pub driver_info: String,
     pub kind: AdapterKind,
@@ -172,6 +248,8 @@ impl From<&PalAdapterInfo> for AdapterInfo {
             api_version_major: (info.api_version >> 22) & 0x7F,
             api_version_minor: (info.api_version >> 12) & 0x3FF,
             api_version_patch: info.api_version & 0xFFF,
+            driver_version: info.driver_version,
+            pipeline_cache_uuid: info.pipeline_cache_uuid,
             driver_name: info.driver_name.clone(),
             driver_info: info.driver_info.clone(),
             kind: AdapterKind::from(info.kind),

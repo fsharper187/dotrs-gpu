@@ -13,15 +13,24 @@ use crate::vk_types_graphics::VkDescriptorImageInfo;
 
 impl VkDeviceHandle {
     pub fn create_buffer(&self, desc: PalBufferDesc) -> PalResult<(u64, u64, u64, u32)> {
+        let concurrent = desc.concurrent_sharing && self.unique_queue_families.len() > 1;
         let info = VkBufferCreateInfo {
             sType: VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO,
             pNext: core::ptr::null(),
             flags: 0,
             size: desc.size.max(4),
             usage: desc.usage.0,
-            sharingMode: 0,
-            queueFamilyIndexCount: 0,
-            pQueueFamilyIndices: core::ptr::null(),
+            sharingMode: if concurrent { 1 } else { 0 },
+            queueFamilyIndexCount: if concurrent {
+                self.unique_queue_families.len() as u32
+            } else {
+                0
+            },
+            pQueueFamilyIndices: if concurrent {
+                self.unique_queue_families.as_ptr()
+            } else {
+                core::ptr::null()
+            },
         };
         let mut buf: VkBuffer = 0;
         let rc =
@@ -127,9 +136,7 @@ impl VkDeviceHandle {
             bindingCount: vk_flags.len() as u32,
             pBindingFlags: vk_flags.as_ptr(),
         };
-        let use_flags = !vk_flags.is_empty()
-            && self.capabilities.descriptor_indexing
-            && vk_flags.iter().any(|&f| f != 0);
+        let use_flags = !vk_flags.is_empty() && vk_flags.iter().any(|&f| f != 0);
         let info = VkDescriptorSetLayoutCreateInfo {
             sType: VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO,
             pNext: if use_flags {
@@ -137,7 +144,7 @@ impl VkDeviceHandle {
             } else {
                 core::ptr::null()
             },
-            flags: if has_update_after_bind && self.capabilities.descriptor_indexing {
+            flags: if has_update_after_bind {
                 VK_DESCRIPTOR_SET_LAYOUT_CREATE_UPDATE_AFTER_BIND_POOL_BIT
             } else {
                 0
@@ -281,6 +288,23 @@ impl VkDeviceHandle {
         shader_module: u64,
         entry_point: &str,
     ) -> PalResult<(u64, u64)> {
+        self.create_compute_pipeline_cached(
+            set_layouts,
+            push_constant_size,
+            shader_module,
+            entry_point,
+            0,
+        )
+    }
+
+    pub fn create_compute_pipeline_cached(
+        &self,
+        set_layouts: &[u64],
+        push_constant_size: u32,
+        shader_module: u64,
+        entry_point: &str,
+        pipeline_cache: u64,
+    ) -> PalResult<(u64, u64)> {
         let pc_range = VkPushConstantRange {
             stageFlags: PalShaderStage::COMPUTE,
             offset: 0,
@@ -333,7 +357,7 @@ impl VkDeviceHandle {
         let rc = unsafe {
             (self.fns.create_compute_pipelines)(
                 self.device,
-                0,
+                pipeline_cache,
                 1,
                 &pipe_info,
                 core::ptr::null(),

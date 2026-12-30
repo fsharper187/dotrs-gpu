@@ -1,4 +1,4 @@
-# dotrs-gpu (v0.3.0)
+# dotrs-gpu (v1.0.0)
 
 `dotrs` を基盤とする、外部 `crates.io` 依存ゼロ・`#![no_std] + alloc`・Vulkan 1.3 動的ロード隔離型の汎用 GPGPU ＆ 2D/3D 描画基盤ライブラリです。
 
@@ -23,6 +23,12 @@
   - 整数ベース `SurfaceHandle`（ゼロ値ハンドル事前遮断・親子破棄順序保護）・`SwapchainOwned` 世代付き `TextureId` / `TextureViewId` 統合
   - 2 階層 Binary＋Timeline セマフォ同期と一体型 `try_submit_and_present`（`PresentSrc` 未遷移の提出前遮断・中断フレーム安全消費）
   - `vkDeviceWaitIdle` 不要の無停止 `oldSwapchain` リサイズ・旧 View 即 `StaleHandle` 化・`0×0` 最小化（`Minimized`）耐性と復帰
+- **v1.0.0 Bindless / PipelineCache / Async Transfer＆マルチキュー / ExternalMemory / 観測統計**：
+  - `BindlessTable`：Descriptor Indexing 細粒度能力ネゴシエーション、増分スロット確保・部分更新・解放、`UPDATE_AFTER_BIND` 遅延 GC 保護、`SpirvBuilder` 配列＆`NonUniform` 装飾（`sample_bindless_texture_lod`）
+  - 48 バイト自己検証封筒 `PipelineCache`：`dotrs::System::IO::Hashing::XxHash64` によるヘッダ整合検証・アダプタ/UUID/ポインタ幅照合、既定の安全コールドフォールバックと厳格 `InvalidPipelineCache` モード
+  - 非同期 `TransferBatch` ＆マルチキュー：`StagingPool`（アラインメント＆チケット連動再利用）、グラフ/コンピュート遷移時の `DedicatedTransfer` → `Unified` 自動ルーティング、`try_submit_on_queue`（`wait_tickets`・`concurrent_queue_sharing`）
+  - `ExternalMemory` 実動 Export/Import：`VK_KHR_external_memory_win32` / `VK_KHR_external_memory_fd` / `VK_EXT_external_memory_dma_buf` 動的解決、整数ベース `ExternalMemoryHandle`、専用メモリ確保・OS ハンドル所有権追跡による二重 close 防止
+  - `DeviceResourceStats`（`device.try_resource_stats()`）による生存リソース数・専用/サブアロケート bytes 観測テレメトリ
 - **Pure Safe Rust 製 SPIR-V 検証ローダ＆型付き最小 `SpirvBuilder`（5 モジュール分割）**：外部コンパイラ不要で Vulkan 1.3 / Mesa NIR 厳格準拠の Compute / Vertex / Fragment / Image シェーダ（Section 2.4 順序・`OpEntryPoint` インターフェース列挙・Fragment `OriginUpperLeft` ＆ 整数入力 `Flat` 自動装飾・ローカル変数先頭集約）を生成し、構造検証（`verify_words`）を通過させてから投入します。
 - **`MockBackend` ＆ `BareMetalGpuDriver` VTable**：GPU 非搭載環境・UEFI・ベアメタルでも全 API の検証および独自ドライバ差し込みが可能です。
 
@@ -31,10 +37,10 @@
 | パス | `unsafe` / OS 分岐 | 役割 |
 | :--- | :--- | :--- |
 | `crates/dotrs-gpu-pal` | 唯一許容 | Vulkan 1.3 動的ロード、3 段階＋Optional WSI/Swapchain 関数テーブル、テスト専用非表示 Win32 プローブ、境界検査付きマップメモリ、`BareMetalGpuDriver` VTable |
-| `crates/dotrs-gpu` | `#![forbid(unsafe_code)]` | 世代付きハンドル、親子遅延破棄、2 経路 2 ドメイン分離サブアロケータ、SPIR-V 検証ローダ＆5 分割ビルダ、Safe Compute / Offscreen Graphics / Surface & Swapchain API、`MockBackend` |
+| `crates/dotrs-gpu` | `#![forbid(unsafe_code)]` | 世代付きハンドル、親子遅延破棄、2 経路 2 ドメイン分離サブアロケータ、SPIR-V 検証ローダ＆ビルダ、Safe Compute / Offscreen Graphics / Surface & Swapchain / Bindless / PipelineCache / TransferBatch / ExternalMemory API、`MockBackend` |
 | `tests/link-probe` | `#![forbid(unsafe_code)]` | Windows PE / Linux ELF 非リンク監査用 `cdylib` プローブ |
-| `tests/none-link` | `#![forbid(unsafe_code)]` | `x86_64-unknown-uefi` / `x86_64-unknown-none` 静的リンク・`+soft-float` 監査バイナリ（Compute + Graphics + Surface/Swapchain 網羅） |
-| `tests/suite` | `#![forbid(unsafe_code)]` | 256 並列 GPU SHA-256、Indirect 引数生成＋1,024 頂点変換、Early-Z/Glyph Atlas/Dual-Source、MRT/Reverse-Z/IndirectCount、D2Array/Mip/Storage CV、実 WSI Swapchain 複数フレーム＆無停止リサイズ＆最小化復帰、安全性・親子遅延回収・縮退・異常系・Mock 検証 |
+| `tests/none-link` | `#![forbid(unsafe_code)]` | `x86_64-unknown-uefi` / `x86_64-unknown-none` 静的リンク・`+soft-float` 監査バイナリ（Compute + Graphics + Surface/Swapchain + v1.0 全機能網羅） |
+| `tests/suite` | `#![forbid(unsafe_code)]` | 256 並列 GPU SHA-256、Indirect 引数生成＋1,024 頂点変換、Early-Z/Glyph Atlas/Dual-Source、MRT/Reverse-Z/IndirectCount、D2Array/Mip/Storage CV、実 WSI Swapchain 複数フレーム＆無停止リサイズ＆最小化復帰、v1.0 Bindless / 48B PipelineCache / TransferBatch＆マルチキュー / ExternalMemory Export・Import 往復検証、安全性・親子遅延回収・縮退・異常系・Mock 検証 |
 | `tests/runner` | `#![forbid(unsafe_code)]` | `setup-gpu` 冪等セットアップ ＆ 全 5 フェーズ検証・静的機械品質監査ランナー |
 
 | ターゲット | バックエンド | 検証内容 |

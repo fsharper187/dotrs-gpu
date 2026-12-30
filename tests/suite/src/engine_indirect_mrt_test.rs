@@ -478,6 +478,7 @@ pub fn run_engine_indirect_mrt_reverse_z(dev: &Device) -> Result<String, String>
             push_constant_size: 0,
             shader: cs,
             entry_point: "main",
+            cache: None,
         })
         .map_err(|e| format!("cpipe: {e}"))?;
 
@@ -527,6 +528,7 @@ pub fn run_engine_indirect_mrt_reverse_z(dev: &Device) -> Result<String, String>
                 true,
                 CompareFunction::Greater,
             )),
+            cache: None,
         })
         .map_err(|e| format!("rpipe: {e}"))?;
 

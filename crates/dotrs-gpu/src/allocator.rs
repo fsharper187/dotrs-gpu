@@ -117,6 +117,14 @@ impl TwoPathAllocator {
         }
     }
 
+    pub(crate) fn dedicated_bytes(&self) -> u64 {
+        let mut sum = 0u64;
+        for &(_, sz) in &self.dedicated {
+            sum = sum.saturating_add(sz);
+        }
+        sum
+    }
+
     pub(crate) fn register_chunk(&mut self, mut chunk: PoolChunk) {
         chunk.free_regions = alloc::vec![FreeRegion {
             offset: 0,

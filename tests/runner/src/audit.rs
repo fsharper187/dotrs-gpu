@@ -461,25 +461,32 @@ pub fn run_static_audit(repo_root: &PathBuf) -> Result<AuditSummary, String> {
         }
     }
 
-    // 設計仕様書 dotrs-spec/dotrs-gpu-architecture.md の読み取り監査
-    let spec_path = repo_root.join("../dotrs-spec/dotrs-gpu-architecture.md");
+    // 設計仕様書 dotrs-spec/dotrs-gpu/dotrs-gpu-architecture.md（旧配置互換あり）の読み取り監査
+    let spec_primary = repo_root.join("../dotrs-spec/dotrs-gpu/dotrs-gpu-architecture.md");
+    let spec_legacy = repo_root.join("../dotrs-spec/dotrs-gpu-architecture.md");
+    let (spec_path, spec_label) = if File::exists(&spec_primary) {
+        (
+            spec_primary,
+            "../dotrs-spec/dotrs-gpu/dotrs-gpu-architecture.md",
+        )
+    } else {
+        (spec_legacy, "../dotrs-spec/dotrs-gpu-architecture.md")
+    };
     if File::exists(&spec_path) {
         if let Ok(spec_raw) = File::read_all_bytes(&spec_path) {
             total_files = total_files.saturating_add(1);
             let _ = check_single_text_common(
-                "../dotrs-spec/dotrs-gpu-architecture.md",
+                spec_label,
                 &spec_raw,
                 user_profile.as_deref(),
                 &mut violations,
             );
-            Console::write_line(
-                "[PASS] 設計仕様書監査: ../dotrs-spec/dotrs-gpu-architecture.md (UTF-8 BOMなし・LF・禁止語0・個人パス0)",
-            );
+            Console::write_line(&format!(
+                "[PASS] 設計仕様書監査: {spec_label} (UTF-8 BOMなし・LF・禁止語0・個人パス0)"
+            ));
         }
     } else {
-        violations.push(String::from(
-            "../dotrs-spec/dotrs-gpu-architecture.md が見つかりません",
-        ));
+        violations.push(format!("{spec_label} が見つかりません"));
     }
 
     if !violations.is_empty() {

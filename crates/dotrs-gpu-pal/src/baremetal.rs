@@ -1,6 +1,7 @@
 use dotrs::System::Threading::Mutex;
 
 use crate::error::{PalError, PalErrorKind, PalResult};
+use crate::types_ext::{PalExternalMemoryHandle, PalExternalMemoryHandleKind};
 use crate::types_gfx::{PalGraphicsPipelineDesc, PalImageDesc, PalImageViewDesc, PalSamplerDesc};
 use crate::types_wsi::{
     PalAcquireStatus, PalPresentStatus, PalSurfaceCapabilities, PalSwapchainDesc,
@@ -170,6 +171,57 @@ pub trait BareMetalGpuDriver: Send + Sync {
         Err(PalError::new(
             PalErrorKind::UnsupportedPlatform,
             "この BareMetalGpuDriver は Swapchain Present 非対応です",
+        ))
+    }
+
+    /// 外部共有メモリ（External Memory Interop）をサポートするかを返します（既定 `false`）。
+    fn supports_external_memory(&self) -> bool {
+        false
+    }
+
+    /// 外部共有 Export 可能バッファを作成し不透明ハンドルを返します。
+    fn create_exportable_buffer(
+        &self,
+        _size: u64,
+        _usage: u32,
+        _kind: PalExternalMemoryHandleKind,
+    ) -> PalResult<u64> {
+        Err(PalError::new(
+            PalErrorKind::ExternalMemoryNotSupported,
+            "この BareMetalGpuDriver は外部共有メモリ非対応です",
+        ))
+    }
+
+    /// 外部共有 Export 可能バッファからハンドルを取得します。
+    fn export_buffer_memory(
+        &self,
+        _buffer: u64,
+        _kind: PalExternalMemoryHandleKind,
+    ) -> PalResult<PalExternalMemoryHandle> {
+        Err(PalError::new(
+            PalErrorKind::ExternalMemoryNotSupported,
+            "この BareMetalGpuDriver は外部共有メモリ Export 非対応です",
+        ))
+    }
+
+    /// 外部共有メモリハンドルからバッファをインポートします。
+    fn import_external_buffer(
+        &self,
+        _size: u64,
+        _usage: u32,
+        _handle: PalExternalMemoryHandle,
+    ) -> PalResult<u64> {
+        Err(PalError::new(
+            PalErrorKind::ExternalMemoryNotSupported,
+            "この BareMetalGpuDriver は外部共有メモリ Import 非対応です",
+        ))
+    }
+
+    /// 未消費の外部共有エクスポートハンドルを解放します。
+    fn release_exported_external_handle(&self, _handle: PalExternalMemoryHandle) -> PalResult<()> {
+        Err(PalError::new(
+            PalErrorKind::ExternalMemoryNotSupported,
+            "この BareMetalGpuDriver は外部共有メモリ解放非対応です",
         ))
     }
 }

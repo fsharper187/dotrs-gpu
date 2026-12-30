@@ -1,484 +1,13 @@
-use dotrs_gpu_pal::{
-    PalAccessFlags, PalAddressMode, PalFilter, PalImageAspect, PalImageDesc, PalImageDimension,
-    PalImageLayout, PalImageUsage, PalImageViewDimension, PalPipelineStage, PalSamplerDesc,
-};
+use dotrs_gpu_pal::{PalAccessFlags, PalPipelineStage};
 
 use crate::error::{GpuError, GpuErrorKind, GpuResult};
 use crate::handle::TextureId;
-use crate::render_types::{CompareFunction, TextureFormat};
+pub use crate::texture_types::{
+    AddressMode, BorderColor, FilterMode, MipmapMode, SamplerDescriptor, TextureAspect,
+    TextureDescriptor, TextureDimension, TextureFormat, TextureLayout, TextureUsage,
+    TextureViewDescriptor, TextureViewDimension,
+};
 use crate::types::{AccessFlags, PipelineStage};
-
-/// テクスチャ次元です。
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum TextureDimension {
-    D2,
-    D2Array,
-    Cube,
-    D3,
-}
-
-impl TextureDimension {
-    pub(crate) const fn to_pal(self) -> PalImageDimension {
-        match self {
-            Self::D2 => PalImageDimension::D2,
-            Self::D2Array => PalImageDimension::D2Array,
-            Self::Cube => PalImageDimension::Cube,
-            Self::D3 => PalImageDimension::D3,
-        }
-    }
-}
-
-/// テクスチャビュー次元です。
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum TextureViewDimension {
-    D2,
-    D2Array,
-    Cube,
-    CubeArray,
-    D3,
-}
-
-impl TextureViewDimension {
-    pub(crate) const fn to_pal(self) -> PalImageViewDimension {
-        match self {
-            Self::D2 => PalImageViewDimension::D2,
-            Self::D2Array => PalImageViewDimension::D2Array,
-            Self::Cube => PalImageViewDimension::Cube,
-            Self::CubeArray => PalImageViewDimension::CubeArray,
-            Self::D3 => PalImageViewDimension::D3,
-        }
-    }
-}
-
-/// テクスチャアスペクト指定です。
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum TextureAspect {
-    Auto,
-    Color,
-    Depth,
-    Stencil,
-    DepthStencil,
-}
-
-impl TextureAspect {
-    /// フォーマットから実効 `PalImageAspect` を導出します。
-    pub const fn resolve_for_format(self, fmt: TextureFormat) -> PalImageAspect {
-        match self {
-            Self::Auto => {
-                if fmt.is_depth() && fmt.is_stencil() {
-                    PalImageAspect(PalImageAspect::DEPTH | PalImageAspect::STENCIL)
-                } else if fmt.is_depth() {
-                    PalImageAspect(PalImageAspect::DEPTH)
-                } else if fmt.is_stencil() {
-                    PalImageAspect(PalImageAspect::STENCIL)
-                } else {
-                    PalImageAspect(PalImageAspect::COLOR)
-                }
-            }
-            Self::Color => PalImageAspect(PalImageAspect::COLOR),
-            Self::Depth => PalImageAspect(PalImageAspect::DEPTH),
-            Self::Stencil => PalImageAspect(PalImageAspect::STENCIL),
-            Self::DepthStencil => PalImageAspect(PalImageAspect::DEPTH | PalImageAspect::STENCIL),
-        }
-    }
-}
-
-/// テクスチャ用途ビットフラグです。
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
-pub struct TextureUsage(pub u32);
-
-impl TextureUsage {
-    pub const COPY_SRC: Self = Self(0x01);
-    pub const COPY_DST: Self = Self(0x02);
-    pub const TEXTURE_BINDING: Self = Self(0x04);
-    pub const STORAGE_BINDING: Self = Self(0x08);
-    pub const RENDER_ATTACHMENT: Self = Self(0x10);
-
-    /// 用途フラグを結合します。
-    pub const fn union(self, other: Self) -> Self {
-        Self(self.0 | other.0)
-    }
-
-    /// 指定フラグが含まれているかを返します。
-    pub const fn contains(self, other: Self) -> bool {
-        (self.0 & other.0) == other.0
-    }
-
-    pub(crate) const fn to_pal(self, fmt: TextureFormat) -> PalImageUsage {
-        let mut out = 0u32;
-        if self.contains(Self::COPY_SRC) {
-            out |= PalImageUsage::TRANSFER_SRC;
-        }
-        if self.contains(Self::COPY_DST) {
-            out |= PalImageUsage::TRANSFER_DST;
-        }
-        if self.contains(Self::TEXTURE_BINDING) {
-            out |= PalImageUsage::SAMPLED;
-        }
-        if self.contains(Self::STORAGE_BINDING) {
-            out |= PalImageUsage::STORAGE;
-        }
-        if self.contains(Self::RENDER_ATTACHMENT) {
-            if fmt.is_depth_or_stencil() {
-                out |= PalImageUsage::DEPTH_STENCIL_ATTACHMENT;
-            } else {
-                out |= PalImageUsage::COLOR_ATTACHMENT;
-            }
-        }
-        PalImageUsage(out)
-    }
-}
-
-/// テクスチャレイアウト状態です。
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum TextureLayout {
-    Undefined,
-    General,
-    ColorAttachment,
-    DepthStencilAttachment,
-    DepthStencilReadOnly,
-    ShaderReadOnly,
-    TransferSrc,
-    TransferDst,
-    PresentSrc,
-}
-
-impl TextureLayout {
-    pub(crate) const fn to_pal(self) -> PalImageLayout {
-        match self {
-            Self::Undefined => PalImageLayout::Undefined,
-            Self::General => PalImageLayout::General,
-            Self::ColorAttachment => PalImageLayout::ColorAttachment,
-            Self::DepthStencilAttachment => PalImageLayout::DepthStencilAttachment,
-            Self::DepthStencilReadOnly => PalImageLayout::DepthStencilReadOnly,
-            Self::ShaderReadOnly => PalImageLayout::ShaderReadOnly,
-            Self::TransferSrc => PalImageLayout::TransferSrc,
-            Self::TransferDst => PalImageLayout::TransferDst,
-            Self::PresentSrc => PalImageLayout::PresentSrc,
-        }
-    }
-}
-
-/// テクスチャ生成記述子です。
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct TextureDescriptor {
-    pub width: u32,
-    pub height: u32,
-    pub depth: u32,
-    pub mip_level_count: u32,
-    pub array_layer_count: u32,
-    pub dimension: TextureDimension,
-    pub format: TextureFormat,
-    pub usage: TextureUsage,
-    pub dedicated: bool,
-}
-
-impl TextureDescriptor {
-    /// 標準 2D テクスチャ記述子を生成します。
-    pub const fn new_2d(
-        width: u32,
-        height: u32,
-        format: TextureFormat,
-        usage: TextureUsage,
-    ) -> Self {
-        Self {
-            width,
-            height,
-            depth: 1,
-            mip_level_count: 1,
-            array_layer_count: 1,
-            dimension: TextureDimension::D2,
-            format,
-            usage,
-            dedicated: false,
-        }
-    }
-
-    /// 2D 配列テクスチャ記述子を生成します。
-    pub const fn new_2d_array(
-        width: u32,
-        height: u32,
-        layers: u32,
-        format: TextureFormat,
-        usage: TextureUsage,
-    ) -> Self {
-        Self {
-            width,
-            height,
-            depth: 1,
-            mip_level_count: 1,
-            array_layer_count: layers,
-            dimension: TextureDimension::D2Array,
-            format,
-            usage,
-            dedicated: false,
-        }
-    }
-
-    /// Cube テクスチャ記述子を生成します（`size × size` × 6 面）。
-    pub const fn new_cube(size: u32, format: TextureFormat, usage: TextureUsage) -> Self {
-        Self {
-            width: size,
-            height: size,
-            depth: 1,
-            mip_level_count: 1,
-            array_layer_count: 6,
-            dimension: TextureDimension::Cube,
-            format,
-            usage,
-            dedicated: false,
-        }
-    }
-
-    /// 3D テクスチャ記述子を生成します。
-    pub const fn new_3d(
-        width: u32,
-        height: u32,
-        depth: u32,
-        format: TextureFormat,
-        usage: TextureUsage,
-    ) -> Self {
-        Self {
-            width,
-            height,
-            depth,
-            mip_level_count: 1,
-            array_layer_count: 1,
-            dimension: TextureDimension::D3,
-            format,
-            usage,
-            dedicated: false,
-        }
-    }
-
-    /// Mip レベル数を指定します。
-    pub const fn with_mip_level_count(mut self, mips: u32) -> Self {
-        self.mip_level_count = mips;
-        self
-    }
-
-    /// 配列レイヤ数を指定します。
-    pub const fn with_array_layer_count(mut self, layers: u32) -> Self {
-        self.array_layer_count = layers;
-        self
-    }
-
-    /// テクスチャ次元に応じた既定ビュー次元を返します。
-    pub const fn default_view_dimension(self) -> TextureViewDimension {
-        match self.dimension {
-            TextureDimension::D2 => TextureViewDimension::D2,
-            TextureDimension::D2Array => TextureViewDimension::D2Array,
-            TextureDimension::Cube => TextureViewDimension::Cube,
-            TextureDimension::D3 => TextureViewDimension::D3,
-        }
-    }
-
-    /// 指定 Mip レベルの論理寸法 `(width, height, depth)` を返します。
-    pub const fn mip_extent(self, mip_level: u32) -> (u32, u32, u32) {
-        let shift = if mip_level >= 31 { 31 } else { mip_level };
-        let w = self.width >> shift;
-        let h = self.height >> shift;
-        let d = match self.dimension {
-            TextureDimension::D3 => self.depth >> shift,
-            _ => 1,
-        };
-        (
-            if w == 0 { 1 } else { w },
-            if h == 0 { 1 } else { h },
-            if d == 0 { 1 } else { d },
-        )
-    }
-
-    pub(crate) const fn to_pal(self) -> PalImageDesc {
-        PalImageDesc {
-            width: self.width,
-            height: self.height,
-            depth: self.depth,
-            mip_levels: self.mip_level_count,
-            array_layers: self.array_layer_count,
-            dimension: self.dimension.to_pal(),
-            format: self.format.to_pal(),
-            usage: self.usage.to_pal(self.format),
-        }
-    }
-}
-
-/// テクスチャビュー生成記述子です。
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct TextureViewDescriptor {
-    pub texture: TextureId,
-    pub format: Option<TextureFormat>,
-    pub dimension: Option<TextureViewDimension>,
-    pub aspect: TextureAspect,
-    pub base_mip_level: u32,
-    pub mip_level_count: Option<u32>,
-    pub base_array_layer: u32,
-    pub array_layer_count: Option<u32>,
-}
-
-impl TextureViewDescriptor {
-    /// 全範囲の既定ビュー記述子を作成します。
-    pub const fn new(texture: TextureId) -> Self {
-        Self {
-            texture,
-            format: None,
-            dimension: None,
-            aspect: TextureAspect::Auto,
-            base_mip_level: 0,
-            mip_level_count: None,
-            base_array_layer: 0,
-            array_layer_count: None,
-        }
-    }
-
-    /// ビュー次元を指定します。
-    pub const fn with_dimension(mut self, dim: TextureViewDimension) -> Self {
-        self.dimension = Some(dim);
-        self
-    }
-
-    /// アスペクトを指定します。
-    pub const fn with_aspect(mut self, aspect: TextureAspect) -> Self {
-        self.aspect = aspect;
-        self
-    }
-
-    /// Mip 範囲を指定します。
-    pub const fn with_mip_range(mut self, base: u32, count: u32) -> Self {
-        self.base_mip_level = base;
-        self.mip_level_count = Some(count);
-        self
-    }
-
-    /// 配列レイヤ範囲を指定します。
-    pub const fn with_array_range(mut self, base: u32, count: u32) -> Self {
-        self.base_array_layer = base;
-        self.array_layer_count = Some(count);
-        self
-    }
-}
-
-/// サンプラーフィルタモードです。
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum FilterMode {
-    Nearest,
-    Linear,
-}
-
-impl FilterMode {
-    const fn to_pal(self) -> PalFilter {
-        match self {
-            Self::Nearest => PalFilter::Nearest,
-            Self::Linear => PalFilter::Linear,
-        }
-    }
-}
-
-/// サンプラーアドレスモードです。
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum AddressMode {
-    ClampToEdge,
-    Repeat,
-    MirrorRepeat,
-}
-
-impl AddressMode {
-    const fn to_pal(self) -> PalAddressMode {
-        match self {
-            Self::ClampToEdge => PalAddressMode::ClampToEdge,
-            Self::Repeat => PalAddressMode::Repeat,
-            Self::MirrorRepeat => PalAddressMode::MirrorRepeat,
-        }
-    }
-}
-
-/// サンプラー生成記述子です。
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct SamplerDescriptor {
-    pub mag_filter: FilterMode,
-    pub min_filter: FilterMode,
-    pub mipmap_filter: FilterMode,
-    pub address_mode_u: AddressMode,
-    pub address_mode_v: AddressMode,
-    pub address_mode_w: AddressMode,
-    pub lod_min_clamp: f32,
-    pub lod_max_clamp: f32,
-    pub compare: Option<CompareFunction>,
-    pub max_anisotropy: u16,
-}
-
-impl SamplerDescriptor {
-    /// Nearest / ClampToEdge の既定サンプラー記述子を生成します。
-    pub const fn new_nearest() -> Self {
-        Self {
-            mag_filter: FilterMode::Nearest,
-            min_filter: FilterMode::Nearest,
-            mipmap_filter: FilterMode::Nearest,
-            address_mode_u: AddressMode::ClampToEdge,
-            address_mode_v: AddressMode::ClampToEdge,
-            address_mode_w: AddressMode::ClampToEdge,
-            lod_min_clamp: 0.0,
-            lod_max_clamp: 16.0,
-            compare: None,
-            max_anisotropy: 1,
-        }
-    }
-
-    /// Linear / ClampToEdge の既定サンプラー記述子を生成します。
-    pub const fn new_linear() -> Self {
-        Self {
-            mag_filter: FilterMode::Linear,
-            min_filter: FilterMode::Linear,
-            mipmap_filter: FilterMode::Linear,
-            address_mode_u: AddressMode::ClampToEdge,
-            address_mode_v: AddressMode::ClampToEdge,
-            address_mode_w: AddressMode::ClampToEdge,
-            lod_min_clamp: 0.0,
-            lod_max_clamp: 16.0,
-            compare: None,
-            max_anisotropy: 1,
-        }
-    }
-
-    /// U/V/W 共通アドレスモードを指定します。
-    pub const fn with_address_mode(mut self, mode: AddressMode) -> Self {
-        self.address_mode_u = mode;
-        self.address_mode_v = mode;
-        self.address_mode_w = mode;
-        self
-    }
-
-    /// LOD クランプ範囲を指定します。
-    pub const fn with_lod_clamp(mut self, min_lod: f32, max_lod: f32) -> Self {
-        self.lod_min_clamp = min_lod;
-        self.lod_max_clamp = max_lod;
-        self
-    }
-
-    /// 異方性フィルタ上限を指定します。
-    pub const fn with_max_anisotropy(mut self, aniso: u16) -> Self {
-        self.max_anisotropy = aniso;
-        self
-    }
-
-    pub(crate) const fn to_pal(self) -> PalSamplerDesc {
-        PalSamplerDesc {
-            mag_filter: self.mag_filter.to_pal(),
-            min_filter: self.min_filter.to_pal(),
-            mipmap_filter: self.mipmap_filter.to_pal(),
-            address_mode_u: self.address_mode_u.to_pal(),
-            address_mode_v: self.address_mode_v.to_pal(),
-            address_mode_w: self.address_mode_w.to_pal(),
-            lod_min_bits: self.lod_min_clamp.to_bits(),
-            lod_max_bits: self.lod_max_clamp.to_bits(),
-            compare: match self.compare {
-                Some(c) => Some(c.to_pal()),
-                None => None,
-            },
-            max_anisotropy: self.max_anisotropy,
-        }
-    }
-}
 
 /// テクスチャ明示レイアウト遷移バリア記述子です。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -553,6 +82,37 @@ impl BufferTextureCopyRegion {
             texture_extent: (width, height, 1),
             aspect: TextureAspect::Auto,
         }
+    }
+
+    /// バッファ開始オフセットを設定します。
+    pub const fn with_buffer_offset(mut self, offset: u64) -> Self {
+        self.buffer_offset = offset;
+        self
+    }
+
+    /// 行ストライド（バイト数）を設定します。
+    pub const fn with_bytes_per_row(mut self, bytes_per_row: u32) -> Self {
+        self.bytes_per_row = bytes_per_row;
+        self
+    }
+
+    /// 転送先テクセルオフセット `(x, y, z)` を設定します。
+    pub const fn with_texture_offset(mut self, x: u32, y: u32, z: u32) -> Self {
+        self.texture_offset = (x, y, z);
+        self
+    }
+
+    /// 対象 Mip レベルを設定します。
+    pub const fn with_mip_level(mut self, mip_level: u32) -> Self {
+        self.mip_level = mip_level;
+        self
+    }
+
+    /// 対象配列レイヤ範囲を設定します。
+    pub const fn with_array_layers(mut self, base: u32, count: u32) -> Self {
+        self.base_array_layer = base;
+        self.layer_count = count;
+        self
     }
 }
 
@@ -634,6 +194,14 @@ pub(crate) fn layout_stage_access(
             AccessFlags(PalAccessFlags::NONE),
         ),
     }
+}
+
+/// テクスチャレイアウトが Transfer 専用（SDMA）キューのみで完結可能かを返します。
+pub(crate) const fn is_transfer_queue_compatible_layout(layout: TextureLayout) -> bool {
+    matches!(
+        layout,
+        TextureLayout::Undefined | TextureLayout::TransferSrc | TextureLayout::TransferDst
+    )
 }
 
 /// `BufferTextureCopyRegion` の境界・整列・行ストライドを検証し、
